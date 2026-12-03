@@ -33,3 +33,6 @@ jobs:
 
       - name: Build and test
         run: npm test
+
+      - name: Verify npm package
+        run: npm run check:package

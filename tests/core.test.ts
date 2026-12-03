@@ -10,7 +10,6 @@ import { createFileLogSink, SafeLogger } from '../src/logger.js';
 import { isDangerousCommand, shellEscape } from '../src/safety.js';
 import { downloadFileSchema, execSchema, listServersSchema, pathSchema, readFileSchema, reconnectSchema, tailFileSchema, uploadFileSchema, writeFileSchema } from '../src/schemas.js';
 import { decodeText } from '../src/tools/files.js';
-import { resolveNumberedIndex } from '../src/tui-prompts.js';
 
 const encryptedPassword = `dpapi:v1:${Buffer.from('secret').toString('base64')}`;
 
@@ -60,16 +59,6 @@ test('所有操作 schema 必须提供服务器别名并拒绝连接凭据', () 
   assert.equal(reconnectSchema.safeParse({ server: 's' }).success, true);
   assert.deepEqual(listServersSchema.parse({ query: '148' }), { query: '148' });
   for (const key of ['host', 'ip', 'username', 'password', 'port', 'privateKey']) assert.equal(execSchema.safeParse({ server: 's', command: 'pwd', [key]: 'forbidden' }).success, false);
-});
-
-test('TUI 编号解析支持多位编号并拒绝越界或非数字输入', () => {
-  assert.equal(resolveNumberedIndex('1', 12), 0);
-  assert.equal(resolveNumberedIndex('10', 12), 9);
-  assert.equal(resolveNumberedIndex('12', 12), 11);
-  assert.equal(resolveNumberedIndex('0', 12), undefined);
-  assert.equal(resolveNumberedIndex('13', 12), undefined);
-  assert.equal(resolveNumberedIndex('q', 12), undefined);
-  assert.equal(resolveNumberedIndex('', 12), undefined);
 });
 
 test('文件二进制/非 UTF-8 检测与合法 UTF-8 截断', () => {

@@ -1,5 +1,5 @@
 {
-  "name": "rex-ssh-mcp",
+  "name": "@lunix1024/rex-ssh-mcp",
   "version": "2.0.0",
   "description": "MCP server for managing multiple remote Linux hosts over SSH with Windows DPAPI-protected credentials",
   "license": "MIT",
@@ -12,6 +12,10 @@
     "url": "https://github.com/lunix1024/rex-ssh-mcp/issues"
   },
   "homepage": "https://github.com/lunix1024/rex-ssh-mcp#readme",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "keywords": [
     "mcp",
     "model-context-protocol",
@@ -22,10 +26,13 @@
   ],
   "type": "module",
   "bin": {
+    "rex": "dist/cli.js",
     "rex-ssh-mcp": "dist/cli.js"
   },
   "files": [
     "dist/**/*.js",
+    "dist/web/assets/index.html",
+    "dist/web/assets/style.css",
     "README.en.md",
     "LICENSE",
     "SECURITY.md"
@@ -34,17 +41,18 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/build.mjs",
     "prepack": "npm run build",
-    "start": "node dist/index.js",
-    "dev": "tsx src/index.ts",
-    "config": "npm run build --silent && node dist/config-cli.js",
+    "prepublishOnly": "npm test && npm run check:package",
+    "start": "node dist/cli.js",
+    "dev": "tsx src/cli.ts",
+    "web": "npm run build --silent && node dist/cli.js web",
+    "check:package": "node scripts/check-package.mjs",
     "test": "npm run build && tsx --test tests/*.test.ts"
   },
   "dependencies": {
-    "@inquirer/core": "^10.3.2",
-    "@inquirer/prompts": "^7.10.1",
     "@modelcontextprotocol/sdk": "^1.27.0",
+    "smol-toml": "^1.9.1",
     "ssh2": "^1.17.0",
     "zod": "^3.25.76"
   },

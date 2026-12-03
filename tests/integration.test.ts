@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -167,10 +165,9 @@ test('编译后的 stdio 进程读取 DPAPI 多服务器配置并保持密码脱
   const sandbox = await mkdtemp(join(root, 'stdio-'));
   const protector = new WindowsDpapiProtector();
   const encryptedPassword = await protector.encrypt(fixture.config.password);
-  await cp(fileURLToPath(new URL('../dist', import.meta.url)), join(sandbox, 'dist'), { recursive: true });
   await writeFile(join(sandbox, 'servers.json'), `${JSON.stringify({ version: 1, servers: [{ ...stored('stdio-148', fixture.config), encryptedPassword }] }, null, 2)}\n`, 'utf8');
   const transport = new StdioClientTransport({
-    command: process.execPath, args: [join(sandbox, 'dist', 'index.js')], cwd: tmpdir(), stderr: 'pipe',
+    command: process.execPath, args: [fileURLToPath(new URL('../dist/cli.js', import.meta.url))], cwd: tmpdir(), env: { REX_SSH_MCP_HOME: sandbox }, stderr: 'pipe',
   });
   const client = new Client({ name: 'stdio-smoke', version: '1.0.0' });
   let stderr = '';
@@ -191,18 +188,6 @@ test('编译后的 stdio 进程读取 DPAPI 多服务器配置并保持密码脱
   assert.match(JSON.stringify(result), /REDACTED/);
   assert.equal(stderr.includes(fixture.config.password), false);
   await client.close();
-});
-
-test('TUI 在非交互终端安全退出，不输出凭据或第三方错误', { timeout: 10000 }, async () => {
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../dist/config-cli.js', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stdin.end();
-  let stdout = ''; let stderr = '';
-  child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
-  child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-  const [code] = await once(child, 'close');
-  assert.equal(code, 1);
-  assert.equal(stdout, '');
-  assert.match(stderr, /交互式终端/);
 });
 
 test('文件工具日志记录摘要但不记录正文', { timeout: 20000 }, async (t) => {

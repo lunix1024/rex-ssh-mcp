@@ -37,7 +37,7 @@ export type ServerDocumentLoader = () => LoadedServersDocument;
 
 /**
  * 按服务器别名维护独立连接代次。配置变化后，新请求切换到新代次；旧代次在租约归零后关闭，
- * 从而不会因为 TUI 保存配置而主动打断正在执行的命令或文件传输。
+ * 从而不会因为 Web 保存配置而主动打断正在执行的命令或文件传输。
  */
 export class ServerConnectionPool {
   private readonly active = new Map<string, PoolEntry>();
@@ -130,7 +130,7 @@ export class ServerConnectionPool {
   private findProfile(alias: string): StoredServerProfile {
     const profiles = this.loader().document.servers;
     this.retireRemovedProfiles(profiles);
-    if (profiles.length === 0) throw new AppError('server_not_configured', 'No SSH servers are configured. Run npm run config locally.');
+    if (profiles.length === 0) throw new AppError('server_not_configured', 'No SSH servers are configured. Run rex web locally.');
     const key = normalizeAlias(alias);
     const profile = profiles.find((candidate) => normalizeAlias(candidate.alias) === key);
     if (!profile) throw new AppError('unknown_server', 'Unknown server alias. Call ssh_list_servers and use an exact alias.');

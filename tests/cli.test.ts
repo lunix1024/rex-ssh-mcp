@@ -17,7 +17,7 @@ test('npm 命令提供帮助、版本与固定用法错误，默认目录不依�
   // 显式清除可能继承的覆盖值，验证真正的用户目录默认值，不读取真实服务器配置。
   const env = { ...process.env, REX_SSH_MCP_HOME: '' };
   const help = await execute(process.execPath, [cliPath, '--help'], { env });
-  assert.match(help.stdout, /rex-ssh-mcp config/);
+  assert.match(help.stdout, /rex web/);
   assert.ok(help.stdout.includes(join(homedir(), '.rex-ssh-mcp', 'servers.json')));
   assert.equal(help.stderr, '');
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
@@ -64,12 +64,12 @@ test('npm 入口从指定数据目录读取配置，保持 stdio 协议并在该
   assert.match(log, /SSH MCP Server 已启动/);
 });
 
-test('npm config 子命令进入配置器并在非交互终端安全退出', async () => {
+test('旧 config 子命令提示使用 Web 管理，不再启动终端配置器', async () => {
   await assert.rejects(execute(process.execPath, [cliPath, 'config']), (error: unknown) => {
     const result = error as { code: number; stdout: string; stderr: string };
     assert.equal(result.code, 1);
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, process.platform === 'win32' ? /交互式终端/ : /Windows DPAPI/);
+    assert.match(result.stderr, /rex web/);
     return true;
   });
 });

@@ -8,9 +8,11 @@
 2. 安装 Node.js 22 或更高版本。
 3. 运行 `npm ci` 安装锁定版本的依赖。
 4. 从 `main` 创建一个主题分支。
-5. 修改完成后运行 `npm test`。
+5. 修改完成后运行 `npm test` 和 `npm run check:package`。
 
 运行测试不需要真实服务器：测试套件会启动本机环回 SSH/SFTP 服务。DPAPI 往返测试只在 Windows 上执行。
+
+服务器配置统一通过 `npm run web` 管理，默认数据目录为用户目录的 `.rex-ssh-mcp`；隔离开发环境请显式设置 `REX_SSH_MCP_HOME`。构建会清空并重新生成 `dist`，不要在该目录存放需要保留的文件。发布包检查使用隔离目录，不读取真实服务器或 Codex 配置。
 
 ## 提交变更
 

@@ -29,7 +29,7 @@ export interface ServersDocument {
 
 export interface LoadedServersDocument {
   document: ServersDocument;
-  /** 原始文件摘要；缺少文件时使用固定标记，供 TUI 做乐观并发控制。 */
+  /** 原始文件摘要；缺少文件时使用固定标记，供 Web 保存时做乐观并发控制。 */
   revision: string;
 }
 

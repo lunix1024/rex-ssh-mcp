@@ -1,0 +1,381 @@
+// 令牌通过 URL fragment 首次交付，不会发送给 HTTP 服务器；只保存在当前标签页会话中。
+const $ = (selector) => document.querySelector(selector);
+const fromHash = location.hash.slice(1);
+if (/^[a-f0-9]{64}$/.test(fromHash)) sessionStorage.setItem('rex-token', fromHash);
+if (fromHash) history.replaceState(null, '', location.pathname);
+const token = sessionStorage.getItem('rex-token') || '';
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let state;
+let editing;
+let editingRevision;
+let formBusy = false;
+let codexBusy = false;
+let probeResult;
+const results = new Map();
+const cardNodes = new Map();
+let toastTimer;
+
+function notice(target, message, kind = 'success') {
+  target.textContent = message;
+  target.className = `notice ${kind}`;
+  target.hidden = !message;
+}
+
+function toast(message, error = false) {
+  const element = $('#toast');
+  element.textContent = message;
+  element.className = `toast${error ? ' error' : ''}`;
+  element.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { element.hidden = true; }, 6000);
+}
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'x-rex-token': token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || '操作失败，请重试。');
+  return result;
+}
+
+// 动态数据一律通过 textContent 渲染，服务器别名、主机或路径均不能插入 HTML。
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function action(label, callback, className = '') {
+  const button = element('button', label, `button jelly ${className}`);
+  button.type = 'button';
+  button.addEventListener('click', callback);
+  return button;
+}
+
+/** SVG 仅引用随包发布的固定图标，服务器名称等用户内容仍只使用 textContent。 */
+function icon(name) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  node.setAttribute('class', 'icon');
+  node.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#icon-${name}`);
+  node.append(use);
+  return node;
+}
+
+/** 危险操作使用同一套可键盘操作的确认面板；Esc 与取消等价，不提前发送请求。 */
+function ask(title, message, confirmText) {
+  const dialog = $('#confirm-dialog');
+  if (dialog.open) return Promise.resolve(false);
+  $('#confirm-title').textContent = title;
+  $('#confirm-message').textContent = message;
+  $('#confirm-accept').textContent = confirmText;
+  return new Promise((resolve) => {
+    const finish = (accepted) => {
+      dialog.close();
+      $('#confirm-accept').removeEventListener('click', accept);
+      $('#confirm-cancel').removeEventListener('click', cancel);
+      dialog.removeEventListener('cancel', escape);
+      resolve(accepted);
+    };
+    const accept = () => finish(true);
+    const cancel = () => finish(false);
+    const escape = (event) => { event.preventDefault(); finish(false); };
+    $('#confirm-accept').addEventListener('click', accept);
+    $('#confirm-cancel').addEventListener('click', cancel);
+    dialog.addEventListener('cancel', escape);
+    dialog.showModal();
+  });
+}
+
+async function refresh() {
+  try {
+    const next = await api('/api/state');
+    if (state && state.revision !== next.revision) results.clear();
+    // 用户在外部修改 Codex 配置后，旧检查结果立即失效，避免残留“检查通过”的提示。
+    if (state && (state.codex.revision !== next.codex.revision || state.codex.error !== next.codex.error)) notice($('#codex-feedback'), '');
+    if (probeResult?.revision !== next.codex.revision) probeResult = undefined;
+    state = next;
+    $('#loading').hidden = true;
+    $('#add-server').disabled = !state.platformSupported;
+    $('#empty-add').disabled = !state.platformSupported;
+    notice($('#page-alert'), state.platformSupported ? '' : '当前系统不支持 Windows DPAPI。请在 Windows 上管理服务器密码。', 'info');
+    renderServers();
+    renderCodex();
+    return true;
+  } catch (error) {
+    $('#loading').hidden = true;
+    notice($('#page-alert'), error.message, 'error');
+    return false;
+  }
+}
+
+function renderServers() {
+  if (!state) return;
+  const query = $('#search').value.trim().toLocaleLowerCase();
+  const profiles = state.servers.filter((profile) => `${profile.alias} ${profile.host} ${profile.username}`.toLocaleLowerCase().includes(query));
+  $('#server-count').textContent = query ? `${profiles.length} / ${state.servers.length}` : state.servers.length;
+  const grid = $('#server-grid');
+  const visible = new Set(profiles.map((profile) => profile.alias));
+  for (const card of [...grid.children]) if (!visible.has(card.dataset.alias)) card.remove();
+  const configured = new Set(state.servers.map((profile) => profile.alias));
+  for (const alias of cardNodes.keys()) if (!configured.has(alias)) cardNodes.delete(alias);
+  profiles.forEach((profile, index) => {
+    let card = cardNodes.get(profile.alias);
+    if (!card) {
+      card = createServerCard(profile.alias);
+      cardNodes.set(profile.alias, card);
+    }
+    const tested = results.get(profile.alias);
+    card.querySelector('.server-alias').textContent = profile.alias;
+    card.querySelector('.server-alias').title = profile.alias;
+    card.querySelector('.server-host').textContent = `${profile.host}:${profile.port}`;
+    card.querySelector('.server-user span').textContent = profile.username;
+    const fingerprint = card.querySelector('.fingerprint');
+    fingerprint.hidden = !profile.hostFingerprint;
+    const status = card.querySelector('.connection-status');
+    status.className = `connection-status tag ${tested?.kind || ''}`;
+    status.textContent = tested?.label || '未测试';
+    status.title = tested?.message || '';
+    const testButton = card.querySelector('[data-action="test"]');
+    // 连接期间使用 aria-disabled 保留键盘焦点，重复提交仍由 testSaved 的 pending 守卫拦截。
+    testButton.disabled = !state.platformSupported;
+    testButton.setAttribute('aria-disabled', String(Boolean(tested?.pending) || !state.platformSupported));
+    testButton.classList.toggle('is-busy', Boolean(tested?.pending));
+    testButton.querySelector('span').textContent = tested?.pending ? '连接中' : '测试连接';
+    card.classList.toggle('is-testing', Boolean(tested?.pending));
+    // 保留已有卡片节点，只移动顺序发生变化的节点，连接状态更新时不会丢失键盘焦点。
+    if (grid.children[index] !== card) {
+      if (!card.isConnected && !reducedMotion.matches) card.classList.add('arriving');
+      grid.insertBefore(card, grid.children[index] || null);
+    }
+  });
+  $('#empty').hidden = profiles.length > 0;
+  grid.hidden = profiles.length === 0;
+  $('#empty-title').textContent = query ? '没有找到匹配的服务器' : '添加第一台服务器';
+  $('#empty-description').textContent = query ? '试试其他别名、主机或登录用户。' : '配置连接，交给 Agent。';
+  $('#empty-add').hidden = Boolean(query);
+}
+
+/** 卡片只负责展示与动作入口，真实配置始终取自 API 返回的最新列表。 */
+function createServerCard(alias) {
+  const card = element('article', undefined, 'server-card');
+  card.dataset.alias = alias;
+  card.setAttribute('aria-label', alias);
+  const head = element('div', undefined, 'card-heading');
+  const serverIcon = element('span', undefined, 'server-icon');
+  serverIcon.append(icon('server'));
+  const status = element('span', undefined, 'connection-status tag');
+  status.setAttribute('role', 'status');
+  head.append(serverIcon, status);
+  const name = element('h2', undefined, 'server-alias');
+  const host = element('p', undefined, 'server-host');
+  const meta = element('div', undefined, 'card-meta');
+  const user = element('div', undefined, 'server-user');
+  user.append(icon('user'), element('span'));
+  const fingerprint = element('span', undefined, 'fingerprint');
+  fingerprint.append(icon('lock'));
+  fingerprint.title = '已配置主机指纹';
+  fingerprint.setAttribute('aria-label', '已配置主机指纹');
+  meta.append(user, fingerprint);
+  const current = () => state.servers.find((profile) => profile.alias === alias);
+  const controls = element('div', undefined, 'card-actions');
+  const test = action('', () => { const profile = current(); if (profile) void testSaved(profile); }, 'test-connection');
+  test.dataset.action = 'test';
+  test.append(icon('plug'), element('span', '测试连接'));
+  const edit = action('', () => { const profile = current(); if (profile) openEditor(profile); }, 'icon-button quiet');
+  edit.append(icon('edit'));
+  edit.setAttribute('aria-label', `编辑 ${alias}`);
+  edit.title = '编辑';
+  const remove = action('', () => { const profile = current(); if (profile) void removeServer(profile); }, 'icon-button quiet danger-text');
+  remove.append(icon('trash'));
+  remove.setAttribute('aria-label', `删除 ${alias}`);
+  remove.title = '删除';
+  controls.append(test, edit, remove);
+  card.append(head, name, host, meta, controls);
+  card.addEventListener('animationend', (event) => { if (event.target === card) card.classList.remove('arriving'); });
+  return card;
+}
+
+function openEditor(profile) {
+  if (!state) return;
+  editing = profile;
+  // 草稿绑定打开时的版本，刷新列表不更新草稿版本，防止覆盖其他标签页的修改。
+  editingRevision = state.revision;
+  $('#server-form').reset();
+  $('#editor-title').textContent = profile ? '编辑服务器' : '添加服务器';
+  for (const name of ['alias', 'host', 'port', 'username']) $(`#field-${name}`).value = profile?.[name] ?? (name === 'port' ? 22 : '');
+  $('#field-fingerprint').value = profile?.hostFingerprint || '';
+  $('#field-password').required = !profile;
+  $('#field-password').placeholder = profile ? '留空则保留原密码' : '请输入 SSH 密码';
+  $('#password-label').textContent = profile ? '新密码（选填）' : 'SSH 密码';
+  notice($('#form-feedback'), '');
+  $('#save-server').disabled = !state.platformSupported;
+  $('#test-draft').disabled = !state.platformSupported;
+  $('#server-dialog').showModal();
+}
+
+function closeEditor() {
+  if (formBusy) return;
+  // 主动清除密码输入，即使用户取消也不将明文留在隐藏的 DOM 中。
+  $('#field-password').value = '';
+  $('#server-dialog').close();
+}
+
+function draft() {
+  return {
+    revision: editingRevision,
+    ...(editing ? { originalAlias: editing.alias } : {}),
+    alias: $('#field-alias').value, host: $('#field-host').value,
+    port: Number($('#field-port').value), username: $('#field-username').value,
+    password: $('#field-password').value, hostFingerprint: $('#field-fingerprint').value,
+  };
+}
+
+async function submitDraft(testOnly) {
+  if (formBusy || !$('#server-form').reportValidity()) return;
+  formBusy = true;
+  const button = testOnly ? $('#test-draft') : $('#save-server');
+  const label = button.querySelector('span') || button;
+  const oldText = label.textContent;
+  // 请求期间冻结表单，避免用户看到的字段与实际提交内容不一致。
+  for (const node of $('#server-form').querySelectorAll('input, button')) node.disabled = true;
+  label.textContent = testOnly ? '连接中…' : '保存中…';
+  button.classList.add('is-busy');
+  notice($('#form-feedback'), testOnly ? '正在验证 SSH 连接，请稍候…' : '正在加密并保存…', 'info');
+  let saved = false;
+  try {
+    const result = await api(`/api/servers/${testOnly ? 'test' : 'save'}`, draft());
+    if (testOnly) notice($('#form-feedback'), result.message);
+    else { saved = true; toast('服务器已保存。'); }
+  } catch (error) { notice($('#form-feedback'), error.message, 'error'); }
+  finally {
+    formBusy = false;
+    for (const node of $('#server-form').querySelectorAll('input, button')) node.disabled = false;
+    label.textContent = oldText;
+    button.classList.remove('is-busy');
+    $('#save-server').disabled = !state.platformSupported;
+    $('#test-draft').disabled = !state.platformSupported;
+  }
+  if (saved) { closeEditor(); await refresh(); }
+}
+
+async function testSaved(profile) {
+  if (results.get(profile.alias)?.pending) return;
+  const revision = state.revision;
+  results.set(profile.alias, { label: '连接中…', kind: '', pending: true });
+  renderServers();
+  try {
+    await api('/api/servers/test', { ...profile, originalAlias: profile.alias, revision });
+    if (state.revision === revision) results.set(profile.alias, { label: '连接成功', kind: 'success' });
+    toast(`${profile.alias}：连接成功。`);
+  } catch (error) {
+    if (state.revision === revision) results.set(profile.alias, { label: '连接失败', kind: 'error', message: error.message });
+    toast(error.message, true);
+  }
+  renderServers();
+}
+
+async function removeServer(profile) {
+  if (!await ask(`删除“${profile.alias}”？`, '删除后，Agent 将无法再通过此别名连接。', '删除服务器')) return;
+  try { await api('/api/servers/delete', { alias: profile.alias, revision: state.revision }); toast('服务器已删除。'); await refresh(); }
+  catch (error) { toast(error.message, true); }
+}
+
+function renderCodex() {
+  const codex = state?.codex;
+  if (!codex) return;
+  const checked = codex.matches && probeResult?.revision === codex.revision;
+  const summary = codex.error ? '配置异常' : codex.matches ? checked ? 'MCP 正常' : '已配置' : codex.configured ? codex.enabled ? '配置不同' : '已禁用' : codex.detected ? '待配置' : '未检测到';
+  const kind = codex.error ? 'error' : codex.matches ? 'success' : 'warning';
+  for (const selector of ['#codex-badge', '#codex-summary']) {
+    const badge = $(selector);
+    badge.textContent = summary;
+    badge.className = `tag ${kind}`;
+  }
+  $('#open-codex').disabled = false;
+  $('#open-codex').classList.toggle('is-connected', Boolean(codex.matches));
+  $('#open-codex').classList.toggle('is-checking', codexBusy);
+  $('#codex-detection').textContent = codex.cliDetected ? '已检测到 CLI' : codex.detected ? '已检测到配置目录' : '未检测到';
+  $('#codex-config-status').textContent = codex.error ? '配置异常' : codex.matches ? '与推荐配置一致' : codex.configured ? codex.enabled ? '与推荐配置不同' : '已禁用' : '尚未配置';
+  $('#codex-probe-status').textContent = codexBusy ? '处理中…' : checked ? `${probeResult.toolCount} 个工具 · 检查通过` : '尚未检查';
+  $('#codex-probe-status').classList.toggle('success-text', Boolean(checked));
+  $('#codex-config-path').textContent = codex.configPath;
+  const description = codex.error || (codex.configured && !codex.enabled ? '请在 Codex 配置中启用 Rex。' : codex.configured && !codex.matches ? '请核对启动命令和数据目录。' : !codex.detected ? '请先安装并运行一次 Codex，再添加以下配置。' : '');
+  $('#codex-description').textContent = description;
+  $('#codex-description').hidden = !description;
+  $('#codex-snippet').textContent = codex.snippet || '';
+  $('#copy-codex').disabled = !codex.snippet;
+  $('#check-codex').disabled = codexBusy || !codex.matches;
+  $('#refresh-codex').disabled = codexBusy;
+  $('#refresh-servers').disabled = codexBusy;
+}
+
+/** 用户明确点击后才做独立连通性检查，始终不修改 Codex 配置。 */
+async function checkCodex() {
+  if (codexBusy) return;
+  codexBusy = true;
+  const button = $('#check-codex');
+  button.classList.add('is-busy');
+  renderCodex();
+  notice($('#codex-feedback'), '正在检查 MCP…', 'info');
+  try {
+    const result = await api('/api/codex/check', {});
+    probeResult = { revision: result.revision, toolCount: result.toolCount };
+    notice($('#codex-feedback'), result.message);
+    await refresh();
+  } catch (error) {
+    probeResult = undefined;
+    // 用户可能刚在外部编辑配置；失败后重读状态，避免继续展示上一次的匹配结果。
+    await refresh();
+    notice($('#codex-feedback'), error.message, 'error');
+  }
+  finally { codexBusy = false; button.classList.remove('is-busy'); renderCodex(); }
+}
+
+/** 复制只写剪贴板；浏览器限制剪贴板时选中片段，允许用户通过系统快捷键复制。 */
+async function copyCodexConfiguration() {
+  const snippet = state?.codex.snippet;
+  if (!snippet) return;
+  try {
+    await navigator.clipboard.writeText(snippet);
+    toast('MCP 配置已复制。');
+  } catch {
+    const content = $('#codex-snippet');
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    content.parentElement.focus();
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    toast('已选中配置，请按 Ctrl+C 复制。');
+  }
+}
+
+$('#open-codex').addEventListener('click', () => $('#codex-dialog').showModal());
+$('#close-codex').addEventListener('click', () => $('#codex-dialog').close());
+$('.brand').addEventListener('click', (event) => { event.preventDefault(); window.scrollTo({ top: 0, behavior: reducedMotion.matches ? 'instant' : 'smooth' }); });
+// 系统偏好在页面打开后也可能变化；关闭动效时清掉入场标记，避免切回后重复播放。
+reducedMotion.addEventListener('change', () => {
+  if (reducedMotion.matches) for (const card of cardNodes.values()) card.classList.remove('arriving');
+});
+$('#search').addEventListener('input', renderServers);
+for (const selector of ['#add-server', '#empty-add']) $(selector).addEventListener('click', () => openEditor());
+for (const selector of ['#close-editor', '#cancel-editor']) $(selector).addEventListener('click', closeEditor);
+$('#server-dialog').addEventListener('cancel', (event) => { event.preventDefault(); closeEditor(); });
+$('#server-form').addEventListener('submit', (event) => { event.preventDefault(); void submitDraft(false); });
+$('#test-draft').addEventListener('click', () => submitDraft(true));
+for (const selector of ['#refresh-servers', '#refresh-codex']) $(selector).addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.classList.add('is-busy');
+  try { if (await refresh()) toast('状态已更新。'); }
+  finally { button.disabled = false; button.classList.remove('is-busy'); renderCodex(); }
+});
+$('#check-codex').addEventListener('click', checkCodex);
+$('#copy-codex').addEventListener('click', copyCodexConfiguration);
+void refresh();
