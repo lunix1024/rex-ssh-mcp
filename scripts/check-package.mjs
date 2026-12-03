@@ -26,11 +26,12 @@ try {
   const files = new Set(packed.files.map((file) => file.path));
   const metadata = new Set(['package.json', 'README.md', 'README.en.md', 'LICENSE', 'SECURITY.md']);
   const assets = new Set(['dist/web/assets/index.html', 'dist/web/assets/style.css']);
+  const screenshots = new Set(['docs/images/server-management.png', 'docs/images/codex-conversation.png']);
   for (const path of files) {
-    assert.ok(metadata.has(path) || assets.has(path) || /^dist\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.js$/u.test(path), `包中存在非发布文件：${path}`);
+    assert.ok(metadata.has(path) || assets.has(path) || screenshots.has(path) || /^dist\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.js$/u.test(path), `包中存在非发布文件：${path}`);
     assert.ok(!/(?:^|\/)(?:config-cli|tui-prompts)\.js$/u.test(path), '包中仍包含已删除的终端配置实现。');
   }
-  for (const path of [...metadata, ...assets, 'dist/cli.js', 'dist/index.js', 'dist/web.js', 'dist/web/assets/app.js']) {
+  for (const path of [...metadata, ...assets, ...screenshots, 'dist/cli.js', 'dist/index.js', 'dist/web.js', 'dist/web/assets/app.js']) {
     assert.ok(files.has(path), `发布包缺少文件：${path}`);
   }
 

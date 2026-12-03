@@ -33,6 +33,7 @@
     "dist/**/*.js",
     "dist/web/assets/index.html",
     "dist/web/assets/style.css",
+    "docs/images/*.png",
     "README.en.md",
     "LICENSE",
     "SECURITY.md"

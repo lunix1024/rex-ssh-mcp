@@ -7,6 +7,10 @@ English | [简体中文](README.md)
 
 Manage SSH servers through a local web UI and let Codex or other MCP clients run remote commands, edit files, and transfer files.
 
+![Rex server management page with three fictional demo hosts](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/server-management.png)
+
+*Server management page. Hosts, addresses, and usernames are demo data.*
+
 ## Requirements
 
 - Local machine: Windows 10/11 or Windows Server, Node.js 22 or newer.
@@ -27,6 +31,10 @@ The management page opens automatically. The web UI is currently in Chinese:
 4. Select **重新检测** (Detect again) and **检查 MCP** (Check MCP), then restart Codex to load the configuration.
 
 Rex provides configuration and checks without modifying Codex configuration. Once configured, the client starts MCP automatically. You can close the management page and run `rex web` whenever you need to manage servers.
+
+![Example Codex conversation discovering a server and checking disk space through Rex MCP](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/codex-conversation.png)
+
+*Illustrative conversation: Codex uses `ssh_list_servers` before `ssh_exec`. The command output is fictional.*
 
 ## Servers and data
 

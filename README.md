@@ -7,6 +7,10 @@
 
 通过本机 Web 页面管理 SSH 服务器，让 Codex 等 MCP 客户端执行远程命令、读写文件和传输文件。
 
+![Rex 服务器管理页面：三台虚构的演示主机](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/server-management.png)
+
+*服务器管理页面。主机、地址和用户名均为演示数据。*
+
 ## 环境要求
 
 - 本机：Windows 10/11 或 Windows Server，Node.js 22 及以上。
@@ -27,6 +31,10 @@ rex web
 4. 返回页面点击 **重新检测** 和 **检查 MCP**，再重启 Codex 加载配置。
 
 Rex 提供配置与检测，不会修改 Codex 配置。接入后，MCP 服务由客户端自动启动，管理页面可以关闭；之后修改服务器只需运行 `rex web`。
+
+![Codex 调用 Rex MCP 查询服务器并检查磁盘空间的示例对话](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/codex-conversation.png)
+
+*示例对话：Codex 先通过 `ssh_list_servers` 确认别名，再调用 `ssh_exec`；命令结果为虚构数据。*
 
 ## 服务器与数据
 
