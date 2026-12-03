@@ -32,9 +32,9 @@ rex web
 
 Rex 提供配置与检测，不会修改 Codex 配置。接入后，MCP 服务由客户端自动启动，管理页面可以关闭；之后修改服务器只需运行 `rex web`。
 
-![Codex 调用 Rex MCP 查询服务器并检查磁盘空间的示例对话](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/codex-conversation.png)
+![Codex CLI 调用 Rex MCP 查询服务器并检查磁盘空间的仿真示例](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/codex-cli-example.png)
 
-*示例对话：Codex 先通过 `ssh_list_servers` 确认别名，再调用 `ssh_exec`；命令结果为虚构数据。*
+*Codex CLI 仿真画面：先通过 `ssh_list_servers` 确认别名，再调用 `ssh_exec`；主机和命令结果均为虚构数据。*
 
 ## 服务器与数据
 

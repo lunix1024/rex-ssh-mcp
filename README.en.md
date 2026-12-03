@@ -32,9 +32,9 @@ The management page opens automatically. The web UI is currently in Chinese:
 
 Rex provides configuration and checks without modifying Codex configuration. Once configured, the client starts MCP automatically. You can close the management page and run `rex web` whenever you need to manage servers.
 
-![Example Codex conversation discovering a server and checking disk space through Rex MCP](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/codex-conversation.png)
+![Illustrative Codex CLI session discovering a server and checking disk space through Rex MCP](https://raw.githubusercontent.com/lunix1024/rex-ssh-mcp/main/docs/images/codex-cli-example.png)
 
-*Illustrative conversation: Codex uses `ssh_list_servers` before `ssh_exec`. The command output is fictional.*
+*Codex CLI mockup: `ssh_list_servers` confirms the alias before `ssh_exec`. All hosts and command output are fictional.*
 
 ## Servers and data
 
