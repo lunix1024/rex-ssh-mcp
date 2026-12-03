@@ -11,10 +11,19 @@ const ENTROPY_TEXT = 'rex-mcp:ssh-password:v1';
 const POWERSHELL_TIMEOUT_MS = 15_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
+/**
+ * 固定使用 Windows PowerShell 对应的 .NET Framework 系统程序集，不依赖 Add-Type 的模块自动查找。
+ * MCP 客户端通常只继承少量环境变量；缺少 PSModulePath 时，模块查找可能扫描大量已安装模块，
+ * 导致凭据解密在 CI 或精简环境中超时。程序集路径由 CLR 提供，不读取用户配置或工作目录。
+ */
+const loadSecurityAssembly = String.raw`
+  [void][Reflection.Assembly]::LoadFrom([IO.Path]::Combine([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory(), 'System.Security.dll'))
+`;
+
 const protectScript = String.raw`
 $ErrorActionPreference = 'Stop'
 try {
-  Add-Type -AssemblyName System.Security
+${loadSecurityAssembly}
   $inputBase64 = [Console]::In.ReadToEnd().Trim()
   $plain = [Convert]::FromBase64String($inputBase64)
   $entropy = [Text.Encoding]::UTF8.GetBytes('${ENTROPY_TEXT}')
@@ -27,7 +36,7 @@ try {
 const unprotectScript = String.raw`
 $ErrorActionPreference = 'Stop'
 try {
-  Add-Type -AssemblyName System.Security
+${loadSecurityAssembly}
   $inputBase64 = [Console]::In.ReadToEnd().Trim()
   $cipher = [Convert]::FromBase64String($inputBase64)
   $entropy = [Text.Encoding]::UTF8.GetBytes('${ENTROPY_TEXT}')
