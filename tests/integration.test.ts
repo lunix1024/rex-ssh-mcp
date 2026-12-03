@@ -183,7 +183,9 @@ test('编译后的 stdio 进程读取 DPAPI 多服务器配置并保持密码脱
   const servers = await client.callTool({ name: 'ssh_list_servers', arguments: { query: '148' } });
   assert.match(JSON.stringify(servers), /stdio-148/);
   const result = await client.callTool({ name: 'ssh_exec', arguments: { server: 'stdio-148', command: 'secret' } });
-  assert.equal(result.isError, undefined);
+  // 失败时仅报告服务端固定错误码，便于区分解密、连接和命令阶段，避免把凭据或输出正文写入 CI 日志。
+  const failureCode = result.structuredContent?.error;
+  assert.equal(result.isError, undefined, typeof failureCode === 'string' && /^[a-z_]+$/u.test(failureCode) ? failureCode : 'MCP 执行失败');
   assert.equal(JSON.stringify(result).includes(fixture.config.password), false);
   assert.match(JSON.stringify(result), /REDACTED/);
   assert.equal(stderr.includes(fixture.config.password), false);
