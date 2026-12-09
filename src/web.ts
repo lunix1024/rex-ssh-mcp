@@ -8,12 +8,15 @@ import { DATA_DIRECTORY } from './paths.js';
 import { CodexIntegration, createMcpLaunch } from './web/codex.js';
 import { WebServers } from './web/servers.js';
 import { migrateDefaultLegacyConfiguration } from './migration.js';
+import { TunnelManager } from './tunnels.js';
+import { startTunnelControl } from './tunnel-control.js';
 
 interface WebOptions {
   servers?: WebServers;
   codex?: CodexIntegration;
   dataDirectory?: string;
   port?: number;
+  tunnels?: TunnelManager;
 }
 
 const assets: Record<string, { file: string; type: string }> = {
@@ -57,12 +60,14 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   catch { throw new AppError('invalid_request', '请求不是有效的 JSON。'); }
 }
 
-/** 独立的 loopback 管理服务。MCP 仍由 Agent 自己启动，不依赖此 HTTP 服务的生命周期。 */
+/** Web 持有全部隧道；普通 MCP SSH 操作仍独立运行，隧道工具通过本机管道请求此进程。 */
 export async function startWebServer(options: WebOptions = {}) {
   const token = randomBytes(32).toString('hex');
   const dataDirectory = options.dataDirectory ?? DATA_DIRECTORY;
   const servers = options.servers ?? new WebServers(join(dataDirectory, 'servers.json'));
   const codex = options.codex ?? new CodexIntegration({ launch: createMcpLaunch(dataDirectory) });
+  const tunnels = options.tunnels ?? new TunnelManager(dataDirectory);
+  const control = await startTunnelControl(tunnels, dataDirectory);
   let origin = '';
   const http = createServer((request, response) => {
     // 管理页面不引入 CDN、远程字体或任意脚本；所有内容随 npm 包一起发布。
@@ -93,12 +98,17 @@ export async function startWebServer(options: WebOptions = {}) {
           }
           json(response, 200, { ...servers.list(), dataDirectory, platformSupported: process.platform === 'win32', codex: codexStatus }); return;
         }
+        if (request.method === 'GET' && path === '/api/tunnels') { json(response, 200, tunnels.list()); return; }
         if (request.method !== 'POST') { json(response, 405, { message: '不支持的请求方式。' }); return; }
         const body = await readBody(request);
-        if (path === '/api/servers/save') { json(response, 200, await servers.save(body)); return; }
-        if (path === '/api/servers/delete') { json(response, 200, servers.remove(body)); return; }
+        if (path === '/api/servers/save') { const result = await servers.save(body); tunnels.reconcileServers(); json(response, 200, result); return; }
+        if (path === '/api/servers/delete') { const result = servers.remove(body); tunnels.reconcileServers(); json(response, 200, result); return; }
         if (path === '/api/servers/test') { json(response, 200, await servers.test(body)); return; }
         if (path === '/api/codex/check') { json(response, 200, await codex.check()); return; }
+        if (path === '/api/tunnels/save') { json(response, 200, tunnels.save(body)); return; }
+        if (path === '/api/tunnels/start') { json(response, 200, await tunnels.start(body)); return; }
+        if (path === '/api/tunnels/stop') { json(response, 200, tunnels.close(body)); return; }
+        if (path === '/api/tunnels/delete') { json(response, 200, tunnels.remove(body)); return; }
         json(response, 404, { message: '接口不存在。' }); return;
       }
       const asset = assets[path];
@@ -117,19 +127,31 @@ export async function startWebServer(options: WebOptions = {}) {
   http.requestTimeout = 10_000;
   http.headersTimeout = 10_000;
   http.maxRequestsPerSocket = 100;
-  await new Promise<void>((resolve, reject) => {
-    http.once('error', reject);
-    http.listen(options.port ?? 0, '127.0.0.1', () => { http.off('error', reject); resolve(); });
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      http.once('error', reject);
+      http.listen(options.port ?? 0, '127.0.0.1', () => { http.off('error', reject); resolve(); });
+    });
+  } catch {
+    await control.close();
+    await tunnels.shutdown();
+    throw new AppError('web_listen_failed', '无法启动 Web 管理服务。');
+  }
   const address = http.address();
   if (!address || typeof address === 'string') throw new Error('Expected local HTTP listener');
   origin = `http://127.0.0.1:${address.port}`;
+  let closing: Promise<void> | undefined;
   return {
     origin, token, url: `${origin}/#${token}`,
-    close: () => new Promise<void>((resolve, reject) => {
-      http.close((error) => error ? reject(error) : resolve());
-      http.closeIdleConnections();
-    }),
+    // 先撤销控制入口并关闭隧道，再结束 HTTP；重复关闭共享 Promise，避免重复删除运行凭据。
+    close: () => closing ??= (async () => {
+      await control.close();
+      await tunnels.shutdown();
+      await new Promise<void>((resolve, reject) => {
+        http.close((error) => error ? reject(error) : resolve());
+        http.closeAllConnections();
+      });
+    })(),
   };
 }
 
@@ -146,7 +168,7 @@ export async function runWeb(): Promise<void> {
   const migration = migrateDefaultLegacyConfiguration();
   if (migration === 'migrated') console.log('已将旧服务器配置迁移到用户目录，原文件保留。');
   const web = await startWebServer();
-  console.log(`Rex 本机管理后台\n\n${web.url}\n\n关闭网页不会影响 Agent 使用 MCP。按 Ctrl+C 退出管理后台。`);
+  console.log(`Rex 本机管理后台\n\n${web.url}\n\n关闭网页不影响隧道。关闭此终端或按 Ctrl+C 将停止全部隧道。\nMCP 的普通 SSH 操作不受影响。`);
   openWebBrowser(web.url);
   let stopping = false;
   const stop = (): void => {

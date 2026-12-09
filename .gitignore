@@ -3,6 +3,10 @@
 !.env.example
 servers.json
 servers.json.tmp-*
+tunnels.json
+tunnels.json.tmp-*
+web-runtime.json
+web-runtime.json.tmp-*
 node_modules/
 dist/
 coverage/

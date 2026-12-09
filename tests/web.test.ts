@@ -178,7 +178,7 @@ test('HTTP 管理接口：静态资源、令牌、跨站与 Host 校验、错误
 
 test('MCP 检查使用实际 stdio 入口并读取隔离数据目录，不需要 Web 常驻', { timeout: 20000 }, async (t) => {
   const directory = await sandbox(t);
-  assert.equal(await probeMcp(launch(directory)), 10);
+  assert.equal(await probeMcp(launch(directory)), 13);
 });
 
 test('Web 默认配置服务遵循指定数据目录，不读取当前工作目录的服务器', async (t) => {

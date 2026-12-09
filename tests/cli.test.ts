@@ -56,7 +56,7 @@ test('npm 入口从指定数据目录读取配置，保持 stdio 协议并在该
     await rm(sandbox, { recursive: true, force: true });
   });
   await client.connect(transport);
-  assert.equal((await client.listTools()).tools.length, 10);
+  assert.equal((await client.listTools()).tools.length, 13);
   const result = await client.callTool({ name: 'ssh_list_servers', arguments: {} });
   assert.match(JSON.stringify(result), /npm-测试/);
   assert.equal(JSON.stringify(result).includes(profile.encryptedPassword), false);

@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
+import { createConnection } from 'node:net';
 import ssh2, { type Connection, type SFTPWrapper, type Attributes } from 'ssh2';
 
 export interface MemoryFile { data: Buffer; mode: number; uid: number; gid: number }
@@ -7,7 +8,7 @@ const status = ssh2.utils.sftp.STATUS_CODE;
 const flags = ssh2.utils.sftp.OPEN_MODE;
 
 /** 只在环回地址运行的测试 SSH/SFTP 服务，不执行真实 shell、不访问真实远端。 */
-export async function startFixture(options: { dropFirst?: boolean; password?: string } = {}) {
+export async function startFixture(options: { dropFirst?: boolean; password?: string; denyForwarding?: boolean } = {}) {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const nodes = new Map<string, MemoryFile>([
     ['/hello.txt', { data: Buffer.from('你好\nsecond line\n'), mode: 0o100640, uid: 1000, gid: 1000 }],
@@ -28,6 +29,19 @@ export async function startFixture(options: { dropFirst?: boolean; password?: st
     client.on('authentication', (context) => {
       if (context.method === 'password' && context.username === 'test-user' && context.password === password) context.accept();
       else context.reject();
+    });
+    // 真实 direct-tcpip 转发测试仅允许访问本机，避免测试意外连接开发者内网或互联网。
+    client.on('tcpip', (accept, reject, info) => {
+      if (options.denyForwarding || info.destIP !== '127.0.0.1') { reject(); return; }
+      const target = createConnection(info.destPort, '127.0.0.1');
+      target.on('error', () => { reject(); target.destroy(); });
+      target.once('connect', () => {
+        const stream = accept();
+        stream.on('error', () => target.destroy());
+        stream.once('close', () => target.destroy());
+        target.once('close', () => stream.destroy());
+        target.pipe(stream).pipe(target);
+      });
     });
     client.on('ready', () => client.on('session', (accept) => {
       const session = accept();

@@ -14,10 +14,19 @@ let probeResult;
 const results = new Map();
 const cardNodes = new Map();
 let toastTimer;
+let tunnelState;
+let editingTunnel;
+let tunnelRevision;
+let tunnelFormBusy = false;
+let refreshingTunnels = false;
+const tunnelCards = new Map();
+const tunnelPending = new Set();
 
 function notice(target, message, kind = 'success') {
   target.textContent = message;
-  target.className = `notice ${kind}`;
+  // 保留调用方的定位类名；隧道卡片会重复刷新，覆盖 className 会让下一次找不到错误节点。
+  target.classList.remove('success', 'error', 'info');
+  target.classList.add('notice', kind);
   target.hidden = !message;
 }
 
@@ -106,6 +115,7 @@ async function refresh() {
     notice($('#page-alert'), state.platformSupported ? '' : '当前系统不支持 Windows DPAPI。请在 Windows 上管理服务器密码。', 'info');
     renderServers();
     renderCodex();
+    renderTunnels();
     return true;
   } catch (error) {
     $('#loading').hidden = true;
@@ -281,7 +291,7 @@ async function testSaved(profile) {
 }
 
 async function removeServer(profile) {
-  if (!await ask(`删除“${profile.alias}”？`, '删除后，Agent 将无法再通过此别名连接。', '删除服务器')) return;
+  if (!await ask(`删除“${profile.alias}”？`, '删除后，Agent 将无法再通过此别名连接，关联的运行中隧道也会停止。', '删除服务器')) return;
   try { await api('/api/servers/delete', { alias: profile.alias, revision: state.revision }); toast('服务器已删除。'); await refresh(); }
   catch (error) { toast(error.message, true); }
 }
@@ -378,4 +388,174 @@ for (const selector of ['#refresh-servers', '#refresh-codex']) $(selector).addEv
 });
 $('#check-codex').addEventListener('click', checkCodex);
 $('#copy-codex').addEventListener('click', copyCodexConfiguration);
+/** 页面切换不影响后端隧道；仅在隧道页可见时轮询，避免后台标签页持续发送请求。 */
+function showView(view) {
+  const tunnels = view === 'tunnels';
+  $('#servers-page').hidden = tunnels;
+  $('#tunnels-page').hidden = !tunnels;
+  $('#nav-servers').setAttribute('aria-pressed', String(!tunnels));
+  $('#nav-tunnels').setAttribute('aria-pressed', String(tunnels));
+  document.title = `Rex · ${tunnels ? '隧道' : '服务器'}`;
+  if (tunnels) void refreshTunnels();
+}
+
+/** 状态直接来自拥有隧道的 Web 进程，MCP 创建或停止的隧道会在下一次刷新中出现。 */
+async function refreshTunnels() {
+  if (refreshingTunnels) return;
+  refreshingTunnels = true;
+  try {
+    tunnelState = await api('/api/tunnels');
+    notice($('#tunnel-alert'), '');
+    renderTunnels();
+  } catch (error) { notice($('#tunnel-alert'), error.message, 'error'); }
+  finally { refreshingTunnels = false; $('#tunnel-loading').hidden = true; }
+}
+
+/** 与服务器卡片一样保留 DOM 节点；每次轮询仅更新文本，键盘焦点不随连接数变化而丢失。 */
+function renderTunnels() {
+  const canAdd = Boolean(state?.platformSupported && state.servers.length);
+  for (const selector of ['#add-tunnel', '#empty-add-tunnel']) $(selector).disabled = !canAdd;
+  if (!tunnelState) return;
+  const profiles = tunnelState.tunnels;
+  $('#tunnel-count').textContent = profiles.length;
+  $('#tunnel-empty').hidden = profiles.length > 0;
+  $('#tunnel-grid').hidden = profiles.length === 0;
+  const ids = new Set(profiles.map((item) => item.tunnelId));
+  for (const [id, card] of tunnelCards) if (!ids.has(id)) { card.remove(); tunnelCards.delete(id); }
+  for (const [index, profile] of profiles.entries()) {
+    let card = tunnelCards.get(profile.tunnelId);
+    if (!card) { card = createTunnelCard(profile.tunnelId); tunnelCards.set(profile.tunnelId, card); }
+    const opening = profile.status === 'opening';
+    const active = opening || profile.status === 'listening';
+    const pending = tunnelPending.has(profile.tunnelId);
+    card.setAttribute('aria-label', profile.name);
+    card.querySelector('.tunnel-name').textContent = profile.name;
+    card.querySelector('.tunnel-server').textContent = profile.server;
+    card.querySelector('.tunnel-local').textContent = profile.localAddress || `127.0.0.1:${profile.localPort || '自动分配'}`;
+    card.querySelector('.tunnel-target').textContent = profile.activeTarget || `${profile.remoteHost}:${profile.remotePort}`;
+    const status = card.querySelector('.connection-status');
+    status.textContent = opening ? '启动中…' : profile.status === 'listening' ? `监听中 · ${profile.connections} 个连接` : profile.status === 'error' ? '已停止 · 异常' : '未启动';
+    status.className = `connection-status tag ${profile.status === 'listening' ? 'success' : profile.status === 'error' ? 'error' : ''}`;
+    const toggle = card.querySelector('[data-action="toggle"]');
+    toggle.textContent = active ? '停止' : '启动';
+    toggle.setAttribute('aria-label', `${active ? '停止' : '启动'}隧道 ${profile.name}`);
+    toggle.disabled = pending || (!active && !state?.platformSupported);
+    toggle.classList.toggle('is-busy', pending);
+    const restart = card.querySelector('[data-action="restart"]');
+    restart.hidden = !profile.pendingChanges;
+    restart.disabled = pending;
+    card.querySelector('[data-action="edit"]').disabled = pending;
+    card.querySelector('[data-action="edit"]').setAttribute('aria-label', `编辑隧道 ${profile.name}`);
+    card.querySelector('[data-action="delete"]').disabled = pending;
+    card.querySelector('[data-action="delete"]').setAttribute('aria-label', `删除隧道 ${profile.name}`);
+    const changed = card.querySelector('.tunnel-changed');
+    changed.hidden = !profile.pendingChanges;
+    changed.textContent = '配置已修改，重启后生效';
+    notice(card.querySelector('.tunnel-error'), profile.lastError || '', 'error');
+    const grid = $('#tunnel-grid');
+    if (grid.children[index] !== card) grid.insertBefore(card, grid.children[index] || null);
+  }
+}
+
+function createTunnelCard(id) {
+  const card = element('article', undefined, 'server-card tunnel-card');
+  const head = element('div', undefined, 'card-heading');
+  const mark = element('span', undefined, 'server-icon'); mark.append(icon('plug'));
+  const status = element('span', undefined, 'connection-status tag'); status.setAttribute('role', 'status');
+  head.append(mark, status);
+  const name = element('h2', undefined, 'tunnel-name server-alias');
+  const server = element('p', undefined, 'tunnel-server');
+  const route = element('dl', undefined, 'tunnel-route');
+  for (const [label, className] of [['本地', 'tunnel-local'], ['目标', 'tunnel-target']]) {
+    const row = element('div'); row.append(element('dt', label), element('dd', undefined, className)); route.append(row);
+  }
+  const changed = element('p', undefined, 'tunnel-changed form-help');
+  const error = element('div', undefined, 'tunnel-error notice error'); error.setAttribute('role', 'status');
+  const current = () => tunnelState?.tunnels.find((item) => item.tunnelId === id);
+  const controls = element('div', undefined, 'card-actions tunnel-actions');
+  const toggle = action('启动', () => { const profile = current(); if (profile) void changeTunnel(profile, ['opening', 'listening'].includes(profile.status) ? 'stop' : 'start'); }, 'test-connection');
+  toggle.dataset.action = 'toggle';
+  const restart = action('重启并应用', () => { const profile = current(); if (profile) void changeTunnel(profile, 'restart'); }); restart.dataset.action = 'restart';
+  const edit = action('', () => { const profile = current(); if (profile) openTunnelEditor(profile); }, 'icon-button quiet');
+  edit.dataset.action = 'edit'; edit.append(icon('edit')); edit.setAttribute('aria-label', '编辑隧道');
+  const remove = action('', () => { const profile = current(); if (profile) void deleteTunnel(profile); }, 'icon-button quiet danger-text');
+  remove.dataset.action = 'delete'; remove.append(icon('trash')); remove.setAttribute('aria-label', '删除隧道');
+  controls.append(toggle, restart, edit, remove);
+  card.append(head, name, server, route, changed, error, controls);
+  return card;
+}
+
+/** 配置版本绑定到编辑开始时；轮询不会悄悄更新草稿版本，避免覆盖 MCP 或其他页面的修改。 */
+function openTunnelEditor(profile) {
+  if (!state || !tunnelState) return;
+  editingTunnel = profile;
+  tunnelRevision = tunnelState.revision;
+  $('#tunnel-form').reset();
+  $('#tunnel-editor-title').textContent = profile ? '编辑隧道' : '添加隧道';
+  const select = $('#tunnel-server'); select.replaceChildren();
+  for (const server of state.servers) { const option = element('option', server.alias); option.value = server.alias; select.append(option); }
+  for (const [field, value] of [['name', profile?.name || ''], ['server', profile?.server || state.servers[0]?.alias || ''], ['host', profile?.remoteHost || '127.0.0.1'], ['remote-port', profile?.remotePort || ''], ['local-port', profile?.localPort ?? 0]]) $(`#tunnel-${field}`).value = value;
+  $('#tunnel-edit-help').hidden = profile?.status !== 'listening';
+  $('#save-start-tunnel').hidden = ['listening', 'opening'].includes(profile?.status);
+  notice($('#tunnel-form-feedback'), '');
+  $('#tunnel-dialog').showModal();
+}
+
+function closeTunnelEditor() { if (!tunnelFormBusy) $('#tunnel-dialog').close(); }
+
+async function submitTunnel(start) {
+  if (tunnelFormBusy || !$('#tunnel-form').reportValidity()) return;
+  const draft = { ...(editingTunnel ? { tunnelId: editingTunnel.tunnelId } : {}), revision: tunnelRevision,
+    name: $('#tunnel-name').value, server: $('#tunnel-server').value, remoteHost: $('#tunnel-host').value,
+    remotePort: Number($('#tunnel-remote-port').value), localPort: Number($('#tunnel-local-port').value) };
+  tunnelFormBusy = true;
+  $('#tunnel-form').setAttribute('aria-busy', 'true');
+  for (const node of $('#tunnel-form').querySelectorAll('input, select, button')) node.disabled = true;
+  notice($('#tunnel-form-feedback'), start ? '正在保存并启动隧道…' : '正在保存…', 'info');
+  let saved = false;
+  try {
+    const result = await api('/api/tunnels/save', draft);
+    // 启动失败时仍保留已经保存的 ID，用户重试不会再新增一条重复配置。
+    tunnelState = result; editingTunnel = result.tunnel; tunnelRevision = result.revision;
+    if (start) await api('/api/tunnels/start', { tunnelId: result.tunnel.tunnelId });
+    saved = true;
+    toast(start ? '隧道已启动，本地地址已显示在列表中。' : '隧道配置已保存。');
+  } catch (error) { notice($('#tunnel-form-feedback'), error.message, 'error'); }
+  finally {
+    tunnelFormBusy = false;
+    $('#tunnel-form').removeAttribute('aria-busy');
+    for (const node of $('#tunnel-form').querySelectorAll('input, select, button')) node.disabled = false;
+    if (saved) closeTunnelEditor();
+    await refreshTunnels();
+  }
+}
+
+/** 重启是显式动作，会中断原连接；普通保存不自动重启运行实例。 */
+async function changeTunnel(profile, operation) {
+  if (tunnelPending.has(profile.tunnelId)) return;
+  tunnelPending.add(profile.tunnelId); renderTunnels();
+  try {
+    if (operation === 'restart') await api('/api/tunnels/stop', { tunnelId: profile.tunnelId });
+    await api(`/api/tunnels/${operation === 'restart' ? 'start' : operation}`, { tunnelId: profile.tunnelId });
+    toast(operation === 'stop' ? '隧道已停止。' : '隧道已启动。');
+  } catch (error) { toast(error.message, true); }
+  finally { tunnelPending.delete(profile.tunnelId); await refreshTunnels(); }
+}
+
+async function deleteTunnel(profile) {
+  if (!await ask(`删除“${profile.name}”？`, '将停止此隧道并删除配置，正在使用它的连接会中断。', '删除隧道')) return;
+  try { await api('/api/tunnels/delete', { tunnelId: profile.tunnelId, revision: tunnelState.revision }); toast('隧道已删除。'); }
+  catch (error) { toast(error.message, true); }
+  await refreshTunnels();
+}
+
+$('#nav-servers').addEventListener('click', () => showView('servers'));
+$('#nav-tunnels').addEventListener('click', () => showView('tunnels'));
+for (const selector of ['#add-tunnel', '#empty-add-tunnel']) $(selector).addEventListener('click', () => openTunnelEditor());
+for (const selector of ['#close-tunnel-editor', '#cancel-tunnel-editor']) $(selector).addEventListener('click', closeTunnelEditor);
+$('#tunnel-dialog').addEventListener('cancel', (event) => { event.preventDefault(); closeTunnelEditor(); });
+$('#tunnel-form').addEventListener('submit', (event) => { event.preventDefault(); void submitTunnel(false); });
+$('#save-start-tunnel').addEventListener('click', () => { void submitTunnel(true); });
+$('#refresh-tunnels').addEventListener('click', () => { void refreshTunnels(); });
+setInterval(() => { if (!document.hidden && !$('#tunnels-page').hidden) void refreshTunnels(); }, 3000);
 void refresh();

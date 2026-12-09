@@ -41,9 +41,23 @@ Rex provides configuration and checks without modifying Codex configuration. Onc
 Server cards support adding, editing, deleting, and testing connections. Leave the password blank when editing to keep it. Host-key fingerprints are optional.
 
 - Configuration: `%USERPROFILE%\.rex-ssh-mcp\servers.json`
+- Tunnel configuration: `%USERPROFILE%\.rex-ssh-mcp\tunnels.json`
 - Logs: `%USERPROFILE%\.rex-ssh-mcp\logs\rex-ssh-mcp.log`
 
 Data is stored separately from the program installation. Set `REX_SSH_MCP_HOME` to use another directory, and update the client's MCP configuration to match.
+
+## Local TCP forwarding
+
+Run `rex web` and select **隧道** (Tunnels). Choose a configured SSH server, enter the destination host/port and a local port, then save or save and start. For example, forward local `127.0.0.1:13306` to `10.0.0.8:3306` reachable from the SSH server, and connect your database client to the local address.
+
+- Local listeners bind only to `127.0.0.1`. Local port `0` assigns an available port, displayed after startup.
+- Destinations are reached from the SSH server; destination `127.0.0.1` means that server itself. The SSH account must permit TCP forwarding.
+- **The `rex web` process owns every tunnel. Closing the browser or restarting MCP leaves tunnels running. Closing the `rex web` terminal or pressing Ctrl+C stops all tunnels.**
+- Saved definitions survive shutdown and require manual startup next time. Editing a running tunnel applies on its next start; “重启并应用” restarts it immediately. Stopping, restarting, or deleting interrupts its client connections.
+- MCP and Web manage the same tunnels and must use the same data directory and Windows user. Tunnel tools return `web_not_running` when the Web process is unavailable; regular SSH tools remain independent.
+- Only one `rex web` instance may own a data directory. SSH disconnections stop affected tunnels with an error. A listening local port does not guarantee destination reachability.
+
+For example, ask your agent: “Forward the development server's internal 10.0.0.8:3306 to local port 13306.” On Windows, local control uses a named pipe and a CurrentUser DPAPI-encrypted token. Credentials are never returned by tunnel tools or sent to the browser.
 
 ## MCP tools
 
@@ -59,8 +73,11 @@ Data is stored separately from the program installation. Set `REX_SSH_MCP_HOME` 
 | `ssh_upload_file` | Upload a local file |
 | `ssh_download_file` | Download a remote file |
 | `ssh_reconnect` | Reload configuration and reconnect |
+| `ssh_tunnel_open` | Create or reuse and start a tunnel; requires `rex web` |
+| `ssh_tunnel_list` | List saved tunnels and their live Web-owned state |
+| `ssh_tunnel_close` | Stop a tunnel by `tunnelId`, preserving its configuration |
 
-Every tool except `ssh_list_servers` requires an exact server alias. For example, ask your agent: “Check disk space on the test server.”
+SSH operations and tunnel creation require an exact server alias. Tunnel listing optionally filters by server; closing a tunnel uses the returned `tunnelId`. For example, ask your agent: “Check disk space on the test server.”
 
 ## Security
 

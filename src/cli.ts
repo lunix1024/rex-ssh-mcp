@@ -28,7 +28,7 @@ async function main(): Promise<void> {
     console.log(`Rex SSH MCP
 
 用法：
-  rex web                打开本机管理页面：服务器管理与 MCP 配置检测
+  rex web                打开本机管理页面：服务器、隧道管理与 MCP 配置检测
   rex --version          显示版本
   rex --help             显示帮助
 
@@ -36,7 +36,9 @@ async function main(): Promise<void> {
 兼容命令名：rex-ssh-mcp
 
 配置文件：${join(dataDirectory, 'servers.json')}
+隧道配置：${join(dataDirectory, 'tunnels.json')}
 日志文件：${join(dataDirectory, 'logs', 'rex-ssh-mcp.log')}
+关闭 rex web 终端会停止全部隧道；关闭浏览器或重启 MCP 不影响隧道。
 可使用环境变量 REX_SSH_MCP_HOME 指定数据目录。`);
     return;
   }
