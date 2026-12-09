@@ -1,0 +1,92 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+
+# 同一时间仅执行一个发布流程，避免多个任务并发修改 npm 的 latest 标签。
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify-windows:
+    name: Verify on Windows
+    # 草稿不会触发 published；预发布版本暂不发布到 npm，避免覆盖正式版的 latest。
+    if: github.event.release.prerelease == false
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Verify release version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+
+          // 标签通过环境变量传入，不把 Release 中的外部输入拼接到 shell 命令。
+          // 只接受与 package.json 完全对应的正式版本，避免标签与实际发布包版本不一致。
+          const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          assert.match(version, /^\d+\.\d+\.\d+$/u, '自动发布仅支持正式版本。');
+          assert.equal(process.env.RELEASE_TAG, `v${version}`, 'Release 标签必须为 v 加 package.json 中的版本号。');
+          console.log(`Release 版本校验通过：v${version}`);
+          NODE
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build and test
+        run: npm test
+
+      - name: Verify npm package
+        run: npm run check:package
+
+  publish:
+    name: Publish with npm trusted publishing
+    needs: verify-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # npm 使用 GitHub OIDC 签发的短期凭据，无需配置 NPM_TOKEN。
+      id-token: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+
+      - name: Install npm with trusted publishing support
+        # npm 11.5.1 起支持可信发布；固定到 11 主版本，避免 Node.js 兼容范围意外变化。
+        run: npm install --global npm@11
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Publish to npm
+        # prepublishOnly 会先执行 Linux 上的测试和发布包检查，prepack 随后重新构建。
+        # 保留生命周期钩子：任一检查失败时 npm 都不会上传包；公开仓库还会自动生成来源证明。
+        run: npm publish --access public
