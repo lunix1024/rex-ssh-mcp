@@ -57,8 +57,11 @@ try {
   const launch = { command: process.execPath, args: [entry], env: { REX_SSH_MCP_HOME: dataDirectory } };
   const toolCount = await probeMcp(launch);
   const { startWebServer } = await import(pathToFileURL(join(packageRoot, 'dist/web.js')).href);
+  const { UpdateChecker } = await import(pathToFileURL(join(packageRoot, 'dist/web/updates.js')).href);
   const codex = new CodexIntegration({ configPath: join(scratch, 'codex/config.toml'), launch, detectCli: () => false });
-  const web = await startWebServer({ dataDirectory, codex });
+  // 检查真实发布包的版本模块，但使用离线响应，避免打包验证依赖 npm 官方网络状态。
+  const updates = new UpdateChecker({ request: async () => Response.json({ name: pkg.name, version: pkg.version }) });
+  const web = await startWebServer({ dataDirectory, codex, updates });
   try {
     for (const path of ['/', '/app.js', '/style.css']) {
       const response = await fetch(web.origin + path);
@@ -71,6 +74,8 @@ try {
     assert.deepEqual(state.servers, []);
     assert.equal(state.dataDirectory, dataDirectory);
     assert.ok(state.codex.snippet.includes('[mcp_servers.rex]'));
+    const version = await (await fetch(web.origin + '/api/updates', { headers: { 'x-rex-token': web.token } })).json();
+    assert.equal(version.currentVersion, pkg.version);
     assert.ok(!existsSync(join(scratch, 'codex')), '检测不应创建 Codex 配置目录。');
   } finally { await web.close(); }
 

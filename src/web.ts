@@ -10,6 +10,7 @@ import { WebServers } from './web/servers.js';
 import { migrateDefaultLegacyConfiguration } from './migration.js';
 import { TunnelManager } from './tunnels.js';
 import { startTunnelControl } from './tunnel-control.js';
+import { UpdateChecker } from './web/updates.js';
 
 interface WebOptions {
   servers?: WebServers;
@@ -17,6 +18,7 @@ interface WebOptions {
   dataDirectory?: string;
   port?: number;
   tunnels?: TunnelManager;
+  updates?: UpdateChecker;
 }
 
 const assets: Record<string, { file: string; type: string }> = {
@@ -68,6 +70,7 @@ export async function startWebServer(options: WebOptions = {}) {
   const codex = options.codex ?? new CodexIntegration({ launch: createMcpLaunch(dataDirectory) });
   const tunnels = options.tunnels ?? new TunnelManager(dataDirectory);
   const control = await startTunnelControl(tunnels, dataDirectory);
+  const updates = options.updates ?? new UpdateChecker();
   let origin = '';
   const http = createServer((request, response) => {
     // 管理页面不引入 CDN、远程字体或任意脚本；所有内容随 npm 包一起发布。
@@ -99,8 +102,14 @@ export async function startWebServer(options: WebOptions = {}) {
           json(response, 200, { ...servers.list(), dataDirectory, platformSupported: process.platform === 'win32', codex: codexStatus }); return;
         }
         if (request.method === 'GET' && path === '/api/tunnels') { json(response, 200, tunnels.list()); return; }
+        if (request.method === 'GET' && path === '/api/updates') { json(response, 200, updates.snapshot()); return; }
         if (request.method !== 'POST') { json(response, 405, { message: '不支持的请求方式。' }); return; }
         const body = await readBody(request);
+        if (path === '/api/updates/check') {
+          // 检查接口不接收 URL 或安装指令，所有请求始终由后端发往固定的 npm 官方地址。
+          if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) throw new AppError('invalid_request', '检查更新不需要额外参数。');
+          void updates.check(); json(response, 200, updates.snapshot()); return;
+        }
         if (path === '/api/servers/save') { const result = await servers.save(body); tunnels.reconcileServers(); json(response, 200, result); return; }
         if (path === '/api/servers/delete') { const result = servers.remove(body); tunnels.reconcileServers(); json(response, 200, result); return; }
         if (path === '/api/servers/test') { json(response, 200, await servers.test(body)); return; }
@@ -140,11 +149,14 @@ export async function startWebServer(options: WebOptions = {}) {
   const address = http.address();
   if (!address || typeof address === 'string') throw new Error('Expected local HTTP listener');
   origin = `http://127.0.0.1:${address.port}`;
+  // 检查不进入启动关键路径；页面、SSH 和隧道在断网时也能立即使用。
+  void updates.check();
   let closing: Promise<void> | undefined;
   return {
     origin, token, url: `${origin}/#${token}`,
     // 先撤销控制入口并关闭隧道，再结束 HTTP；重复关闭共享 Promise，避免重复删除运行凭据。
     close: () => closing ??= (async () => {
+      updates.close();
       await control.close();
       await tunnels.shutdown();
       await new Promise<void>((resolve, reject) => {

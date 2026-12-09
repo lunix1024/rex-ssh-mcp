@@ -59,6 +59,12 @@ Run `rex web` and select **隧道** (Tunnels). Choose a configured SSH server, e
 
 For example, ask your agent: “Forward the development server's internal 10.0.0.8:3306 to local port 13306.” On Windows, local control uses a named pipe and a CurrentUser DPAPI-encrypted token. Credentials are never returned by tunnel tools or sent to the browser.
 
+## Update checks
+
+After `rex web` starts, it checks the official npm registry once in the background. The page shows the installed version and, when an update is available, a notification, release notes, and a copyable update command. You can also check again manually. Checks bypass locally configured npm mirrors; timeouts and offline connections do not block server management or tunnels.
+
+Updates are never downloaded or installed automatically. Stop tunnels and exit `rex web` before running the update command, then restart Web and MCP. Update any version-pinned npx MCP configuration as well. Regular MCP startup, help, and version commands do not perform update checks.
+
 ## MCP tools
 
 | Tool | Purpose |

@@ -21,6 +21,9 @@ let tunnelFormBusy = false;
 let refreshingTunnels = false;
 const tunnelCards = new Map();
 const tunnelPending = new Set();
+let updateState;
+let updatePoll;
+let updateRequest = 0;
 
 function notice(target, message, kind = 'success') {
   target.textContent = message;
@@ -348,22 +351,66 @@ async function checkCodex() {
 }
 
 /** 复制只写剪贴板；浏览器限制剪贴板时选中片段，允许用户通过系统快捷键复制。 */
-async function copyCodexConfiguration() {
-  const snippet = state?.codex.snippet;
+async function copySnippet(snippet, selector, successMessage) {
   if (!snippet) return;
   try {
     await navigator.clipboard.writeText(snippet);
-    toast('MCP 配置已复制。');
+    toast(successMessage);
   } catch {
-    const content = $('#codex-snippet');
+    const content = $(selector);
     const range = document.createRange();
     range.selectNodeContents(content);
     content.parentElement.focus();
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    toast('已选中配置，请按 Ctrl+C 复制。');
+    toast('已选中内容，请按 Ctrl+C 复制。');
   }
+}
+
+function copyCodexConfiguration() { return copySnippet(state?.codex.snippet, '#codex-snippet', 'MCP 配置已复制。'); }
+
+/** 版本检查使用独立请求；服务器配置异常或 npm 不可达都不影响其他页面功能。 */
+async function refreshUpdates(manual = false) {
+  const request = ++updateRequest;
+  clearTimeout(updatePoll);
+  if (manual) { updateState = { ...updateState, status: 'checking' }; renderUpdates(); }
+  try {
+    const next = await api(manual ? '/api/updates/check' : '/api/updates', manual ? {} : undefined);
+    if (request !== updateRequest) return;
+    updateState = next;
+  } catch {
+    if (request !== updateRequest) return;
+    updateState = { status: 'unavailable', currentVersion: updateState?.currentVersion };
+  }
+  renderUpdates();
+  // 只在后台检查未结束时读取状态；页面刷新、轮询本身不会再次请求 npm。
+  if (updateState.status === 'checking' && !document.hidden) updatePoll = setTimeout(() => { void refreshUpdates(); }, 700);
+}
+
+function renderUpdates() {
+  if (!updateState) return;
+  const { status, currentVersion, latestVersion, checkedAt, updateCommand, releaseUrl } = updateState;
+  const labels = { idle: '检查更新', checking: '检查中', available: '有更新', current: '无需更新', unavailable: '稍后重试' };
+  $('#running-version').textContent = currentVersion ? `v${currentVersion}` : '版本';
+  $('#update-summary').textContent = labels[status] || '检查更新';
+  $('#update-summary').className = `tag ${status === 'available' ? 'warning' : status === 'current' ? 'success' : ''}`;
+  $('#update-banner').hidden = status !== 'available';
+  $('#update-banner-text').textContent = status === 'available' ? `发现新版本 v${latestVersion}，当前版本为 v${currentVersion}。` : '';
+  $('#update-current-version').textContent = currentVersion ? `v${currentVersion}` : '—';
+  $('#update-latest-version').textContent = latestVersion ? `v${latestVersion}` : '—';
+  $('#update-checked-at').textContent = checkedAt ? new Date(checkedAt).toLocaleString('zh-CN', { hour12: false }) : '—';
+  const descriptions = { idle: '可检查 npm 官方最新版本。', checking: '正在检查 npm 官方最新版本…', available: '有新版本可用。请手动更新，程序不会自动升级。', current: '当前版本无需更新。', unavailable: '暂时无法检查新版本，可稍后重试。服务器和隧道仍可正常使用。' };
+  $('#update-description').textContent = descriptions[status] || descriptions.unavailable;
+  $('#update-instructions').hidden = status !== 'available';
+  $('#update-command').textContent = updateCommand || '';
+  $('#copy-update-command').disabled = !updateCommand;
+  const link = $('#update-release');
+  link.hidden = !releaseUrl;
+  if (releaseUrl) link.href = releaseUrl; else link.removeAttribute('href');
+  $('#check-updates').disabled = status === 'checking';
+  $('#check-updates').textContent = status === 'checking' ? '检查中…' : '重新检查';
+  $('#check-updates').setAttribute('aria-busy', String(status === 'checking'));
 }
 
 $('#open-codex').addEventListener('click', () => $('#codex-dialog').showModal());
@@ -558,4 +605,10 @@ $('#tunnel-form').addEventListener('submit', (event) => { event.preventDefault()
 $('#save-start-tunnel').addEventListener('click', () => { void submitTunnel(true); });
 $('#refresh-tunnels').addEventListener('click', () => { void refreshTunnels(); });
 setInterval(() => { if (!document.hidden && !$('#tunnels-page').hidden) void refreshTunnels(); }, 3000);
+for (const selector of ['#open-updates', '#show-update-details']) $(selector).addEventListener('click', () => $('#updates-dialog').showModal());
+$('#close-updates').addEventListener('click', () => $('#updates-dialog').close());
+$('#check-updates').addEventListener('click', () => { void refreshUpdates(true); });
+$('#copy-update-command').addEventListener('click', () => { void copySnippet(updateState?.updateCommand, '#update-command', '更新命令已复制。'); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && updateState?.status === 'checking') void refreshUpdates(); });
 void refresh();
+void refreshUpdates();

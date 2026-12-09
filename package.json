@@ -1,6 +1,6 @@
 {
   "name": "@lunix1024/rex-ssh-mcp",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "MCP server for managing multiple remote Linux hosts over SSH with Windows DPAPI-protected credentials",
   "license": "MIT",
   "author": "lunix1024",

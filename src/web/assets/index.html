@@ -40,11 +40,15 @@
         </button>
       </div>
     </header>
-    <nav class="view-nav" aria-label="管理视图">
-      <button type="button" class="button jelly" id="nav-servers" aria-pressed="true" aria-controls="servers-page"><svg class="icon" aria-hidden="true"><use href="#icon-server"/></svg>服务器</button>
-      <button type="button" class="button jelly" id="nav-tunnels" aria-pressed="false" aria-controls="tunnels-page"><svg class="icon" aria-hidden="true"><use href="#icon-plug"/></svg>隧道</button>
-    </nav>
+    <div class="view-toolbar">
+      <nav class="view-nav" aria-label="管理视图">
+        <button type="button" class="button jelly" id="nav-servers" aria-pressed="true" aria-controls="servers-page"><svg class="icon" aria-hidden="true"><use href="#icon-server"/></svg>服务器</button>
+        <button type="button" class="button jelly" id="nav-tunnels" aria-pressed="false" aria-controls="tunnels-page"><svg class="icon" aria-hidden="true"><use href="#icon-plug"/></svg>隧道</button>
+      </nav>
+      <button type="button" class="button jelly version-trigger" id="open-updates" aria-haspopup="dialog" aria-controls="updates-dialog" aria-label="查看 Rex 版本与更新"><span id="running-version">版本</span><span id="update-summary" class="tag">检查中</span></button>
+    </div>
     <main id="main">
+      <div class="update-banner" id="update-banner" role="status" hidden><p id="update-banner-text"></p><button type="button" class="button jelly" id="show-update-details">查看更新</button></div>
       <div id="page-alert" class="notice error" role="alert" hidden></div>
       <section id="servers-page" aria-labelledby="servers-title">
         <div class="page-heading">
@@ -88,6 +92,25 @@
       </section>
     </main>
   </div>
+
+  <!-- 更新面板只展示版本和手动安装命令，不在后台执行升级，避免打断现有隧道。 -->
+  <dialog id="updates-dialog" class="codex-dialog" aria-labelledby="updates-title">
+    <header class="dialog-heading"><h2 id="updates-title">Rex 版本</h2><button type="button" class="icon-button jelly quiet" id="close-updates" aria-label="关闭版本面板"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+    <div class="dialog-content">
+      <div class="integration-status">
+        <div class="status-row"><span>当前版本</span><strong id="update-current-version">—</strong></div>
+        <div class="status-row"><span>npm 最新版本</span><strong id="update-latest-version">—</strong></div>
+        <div class="status-row"><span>检查时间</span><strong id="update-checked-at">—</strong></div>
+      </div>
+      <p class="update-description" id="update-description" role="status">正在检查 npm 官方最新版本…</p>
+      <div id="update-instructions" hidden>
+        <div class="snippet-heading"><h3>手动更新</h3><button type="button" class="button jelly quiet" id="copy-update-command">复制命令</button></div>
+        <p class="config-guide">先停止隧道并退出 rex web，再在终端执行。更新后重新启动 rex web 和 MCP；固定版本的 npx 配置也需同步更新版本号。</p>
+        <pre class="config-snippet" tabindex="0" aria-label="可复制的 Rex 更新命令"><code id="update-command"></code></pre>
+      </div>
+    </div>
+    <footer class="dialog-actions"><a class="button jelly" id="update-release" target="_blank" rel="noopener noreferrer" hidden>发布说明</a><button type="button" class="button primary jelly" id="check-updates" disabled>检查更新</button></footer>
+  </dialog>
 
   <!-- Codex 面板仅检测状态和提供配置片段，用户自行修改客户端配置，页面不提供写入操作。 -->
   <dialog id="codex-dialog" class="codex-dialog" aria-labelledby="codex-title">

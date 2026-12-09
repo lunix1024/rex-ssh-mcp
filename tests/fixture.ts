@@ -1,11 +1,17 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
+import { UpdateChecker } from '../src/web/updates.js';
 import ssh2, { type Connection, type SFTPWrapper, type Attributes } from 'ssh2';
 
 export interface MemoryFile { data: Buffer; mode: number; uid: number; gid: number }
 const status = ssh2.utils.sftp.STATUS_CODE;
 const flags = ssh2.utils.sftp.OPEN_MODE;
+
+/** 非更新相关测试始终使用离线版本响应，测试及发布包验证不依赖外部 npm 网络。 */
+export function offlineUpdates() {
+  return new UpdateChecker({ request: async () => Response.json({ name: '@lunix1024/rex-ssh-mcp', version: '0.0.0' }) });
+}
 
 /** 只在环回地址运行的测试 SSH/SFTP 服务，不执行真实 shell、不访问真实远端。 */
 export async function startFixture(options: { dropFirst?: boolean; password?: string; denyForwarding?: boolean } = {}) {

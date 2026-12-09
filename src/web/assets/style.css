@@ -75,7 +75,15 @@ p { overflow-wrap: anywhere; }
 }
 .header-actions { display: flex; align-items: center; gap: 12px; }
 /* 管理入口沿用原按钮样式，选中状态同时通过 aria-pressed 暴露给辅助技术。 */
-.view-nav { display: flex; gap: 8px; margin: -12px 0 28px; }
+.view-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: -12px 0 28px; }
+.view-nav { display: flex; gap: 8px; }
+.view-toolbar .version-trigger { max-width: 100%; min-width: 0; padding-inline: 10px; }
+.version-trigger > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.version-trigger .tag { flex-shrink: 0; }
+.update-banner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; padding: 14px 18px; border: 1px solid #cadfc5; border-radius: 18px; background: #eaf5e6; color: #315e32; font-size: 14px; }
+.update-description { margin-top: 18px; color: var(--muted); font-size: 14px; }
+a.button { text-decoration: none; }
+#check-updates { margin-left: auto; }
 .view-nav .button { background: transparent; box-shadow: none; border-color: transparent; }
 .view-nav .button[aria-pressed="true"] { color: var(--primary); background: #deebdd; border-color: #fff; box-shadow: inset 0 1px 1px #fff; }
 .tunnel-lifecycle { margin: -6px 0 22px; color: var(--muted); font-size: 14px; }
@@ -287,6 +295,7 @@ label input, label select { width: 100%; min-height: 44px; padding: 10px 13px; b
   .server-grid, .loading-grid { gap: 16px; }
 }
 @media (max-width: 450px) {
+  .view-nav .button { padding-inline: 10px; }
   .shell { padding: 18px 16px 28px; }
   .topbar { margin-bottom: 28px; }
   .brand { font-size: 25px; gap: 8px; }

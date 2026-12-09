@@ -13,7 +13,7 @@ import { TunnelControlClient, tunnelControlEndpoint } from '../src/tunnel-contro
 import { TunnelManager, type TunnelView } from '../src/tunnels.js';
 import { startWebServer } from '../src/web.js';
 import { CodexIntegration } from '../src/web/codex.js';
-import { startFixture } from './fixture.js';
+import { offlineUpdates, startFixture } from './fixture.js';
 
 const protector: SecretProtector = {
   encrypt: async (value) => `dpapi:v1:${Buffer.from(value).toString('base64')}`,
@@ -179,7 +179,7 @@ test('启动期间停止或退出会取消迟到认证，服务器配置变化�
 test('Web 与真实 stdio MCP 互相管理，MCP 重启不影响隧道，关闭 Web 后全部回收', { timeout: 45000 }, async (t) => {
   const { path, manager, input } = await environment(t);
   const launch = { command: process.execPath, args: [fileURLToPath(new URL('../dist/cli.js', import.meta.url))], env: { REX_SSH_MCP_HOME: path } };
-  const web = await startWebServer({ dataDirectory: path, tunnels: manager,
+  const web = await startWebServer({ dataDirectory: path, tunnels: manager, updates: offlineUpdates(),
     codex: new CodexIntegration({ configPath: join(path, 'codex', 'config.toml'), launch, detectCli: () => false }) });
   t.after(() => web.close());
   const headers = { 'x-rex-token': web.token, 'content-type': 'application/json' };
@@ -216,9 +216,9 @@ test('Web 与真实 stdio MCP 互相管理，MCP 重启不影响隧道，关闭 
 
 test('本机控制接口的单实例、认证、过期凭据及数据目录隔离', { timeout: 25000 }, async (t) => {
   const path = await directory(t);
-  const web = await startWebServer({ dataDirectory: path }); t.after(() => web.close());
+  const web = await startWebServer({ dataDirectory: path, updates: offlineUpdates() }); t.after(() => web.close());
   const runtime = await readFile(join(path, 'web-runtime.json'), 'utf8');
-  await assert.rejects(startWebServer({ dataDirectory: path }), { code: 'web_already_running' });
+  await assert.rejects(startWebServer({ dataDirectory: path, updates: offlineUpdates() }), { code: 'web_already_running' });
   assert.equal(await readFile(join(path, 'web-runtime.json'), 'utf8'), runtime);
   const response = await new Promise<string>((resolve, reject) => {
     const socket = createConnection(tunnelControlEndpoint(path)); let data = '';
@@ -233,6 +233,6 @@ test('本机控制接口的单实例、认证、过期凭据及数据目录隔�
   await web.close();
   await writeFile(join(path, 'web-runtime.json'), runtime, 'utf8');
   await assert.rejects(control.list(), { code: 'web_not_running' });
-  const restarted = await startWebServer({ dataDirectory: path }); t.after(() => restarted.close());
+  const restarted = await startWebServer({ dataDirectory: path, updates: offlineUpdates() }); t.after(() => restarted.close());
   assert.deepEqual((await control.list() as { tunnels: unknown[] }).tunnels, []);
 });

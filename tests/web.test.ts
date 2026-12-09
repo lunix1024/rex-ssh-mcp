@@ -10,7 +10,7 @@ import { WindowsDpapiProtector, type SecretProtector } from '../src/dpapi.js';
 import { startWebServer } from '../src/web.js';
 import { CodexIntegration, probeMcp, type McpLaunch } from '../src/web/codex.js';
 import { WebServers } from '../src/web/servers.js';
-import { startFixture } from './fixture.js';
+import { offlineUpdates, startFixture } from './fixture.js';
 
 /** 所有写入均隔离在仓库测试目录，绝不修改开发者真实 Codex 配置或服务器密码。 */
 async function sandbox(t: test.TestContext) {
@@ -121,6 +121,7 @@ test('HTTP 管理接口：静态资源、令牌、跨站与 Host 校验、错误
   await mkdir(codexHome);
   const configPath = join(codexHome, 'config.toml');
   const web = await startWebServer({
+    updates: offlineUpdates(),
     dataDirectory: directory,
     servers: new WebServers(join(directory, 'servers.json'), fakeProtector, async () => { throw new Error('sensitive third-party detail'); }),
     codex: new CodexIntegration({ configPath, launch: launch(directory), detectCli: () => true, probe: async () => 10 }),
@@ -184,6 +185,7 @@ test('MCP 检查使用实际 stdio 入口并读取隔离数据目录，不需要
 test('Web 默认配置服务遵循指定数据目录，不读取当前工作目录的服务器', async (t) => {
   const directory = await sandbox(t);
   const web = await startWebServer({
+    updates: offlineUpdates(),
     dataDirectory: directory,
     codex: new CodexIntegration({ configPath: join(directory, 'codex', 'config.toml'), launch: launch(directory), detectCli: () => false }),
   });
