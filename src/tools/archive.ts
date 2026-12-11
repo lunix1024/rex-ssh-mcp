@@ -12,6 +12,7 @@ import { shellEscape } from '../safety.js';
 import type { SSHConnectionManager } from '../ssh.js';
 import { limitTransfers, serializeTarget, TransferControl, type TransferOptions } from '../transfers.js';
 import type { RemoteFiles } from './files.js';
+import { BoundedOutput } from '../output.js';
 
 interface Archive {
   path: string;
@@ -52,7 +53,9 @@ async function removeScratch(scratch: string, parent: string): Promise<void> {
 async function pack(args: string[], control: TransferControl): Promise<void> {
   control.check();
   await new Promise<void>((resolve, reject) => {
-    const child = spawn('tar', args, { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], env: { ...process.env, TAR_OPTIONS: '' } });
+    const stderr = new BoundedOutput(8192);
+    const child = spawn('tar', args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TAR_OPTIONS: '' } });
+    child.stderr.on('data', (chunk: Buffer) => stderr.append(chunk));
     const cancelled = () => { child.kill(); };
     control.signal.addEventListener('abort', cancelled, { once: true });
     child.once('error', (error) => {
@@ -64,7 +67,12 @@ async function pack(args: string[], control: TransferControl): Promise<void> {
     child.once('close', (code) => {
       control.signal.removeEventListener('abort', cancelled);
       if (control.signal.aborted) reject(control.signal.reason);
-      else if (code !== 0) reject(new AppError('archive_creation_failed', 'Local archiving failed. The source may have changed during packing.'));
+      else if (code !== 0) {
+        const failure = new AppError('archive_creation_failed', 'Local archiving failed. The source may have changed during packing.');
+        // 第三方诊断仅作为内部 cause 保留，不进入 details；MCP 返回仍只含经过审核的固定消息。
+        Object.defineProperty(failure, 'cause', { value: new Error(stderr.text()) });
+        reject(failure);
+      }
       else resolve();
     });
     if (control.signal.aborted) cancelled();

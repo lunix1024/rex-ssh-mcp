@@ -177,7 +177,12 @@ test('目录归档保留中文、空格、引号、长路径和空目录，支�
   await writeFile(join(source, nested, 'file.txt'), 'nested');
   for (const compression of ['gzip', 'none'] as const) {
     const control = new TransferControl({}, 10);
-    const archive = await createDirectoryArchive(source, compression, control);
+    const archive = await createDirectoryArchive(source, compression, control).catch((error: unknown) => {
+      // [DEBUG-archive-ci] 仅在失败时输出受控测试工具信息，不读取凭据或用户文件。
+      const version = spawnSync('tar', ['--version'], { encoding: 'utf8', windowsHide: true });
+      t.diagnostic('[DEBUG-archive-ci] ' + JSON.stringify({ compression, version: version.stdout, cause: error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined }));
+      throw error;
+    });
     control.close();
     const destination = join(directory, compression);
     await mkdir(destination);
