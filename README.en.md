@@ -108,7 +108,7 @@ Scan source → tar archive → optional gzip → SFTP upload
   → remote SHA-256 verification → private staging extraction → publish
 ```
 
-Supply `server`, absolute `localPath`, and absolute `remotePath`. `compression` defaults to `gzip`; use `none` for ZIP/JAR files or other already compressed contents. Requires local `tar` on PATH, remote GNU tar and `sha256sum`, an existing remote parent directory, and sufficient space for the archive, extracted content, and any backup. The local temporary directory must be outside the source.
+Supply `server`, absolute `localPath`, and absolute `remotePath`. `compression` defaults to `gzip`; use `none` for ZIP/JAR files or other already compressed contents. UTF-8 archives are streamed in Node.js, without a local `tar` executable. Requires remote GNU tar and `sha256sum`, an existing remote parent directory, and sufficient space for the archive, extracted content, and any backup. The local temporary directory must be outside the source.
 
 Existing targets are rejected unless `replaceExisting: true`. Replacement retains the old directory as `.bak-<random ID>` and publishes the new one; **it does not merge, and there is a brief gap between the two renames**. Symlinks, junctions, and special files are rejected. Empty directories, Unicode names, and long paths are supported; source metadata is checked before and after packing. Verification or extraction failure does not replace the original target.
 

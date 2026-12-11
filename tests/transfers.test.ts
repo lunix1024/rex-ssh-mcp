@@ -6,6 +6,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeF
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
+import { extract as extractTar } from 'tar';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { SafeLogger } from '../src/logger.js';
@@ -170,23 +171,19 @@ test('目录归档保留中文、空格、引号、长路径和空目录，支�
   const directory = await scratch(t);
   const source = join(directory, 'source');
   await mkdir(join(source, 'empty'), { recursive: true });
-  const name = "中文 空格'$.txt";
+  const name = "中文 空格'😀$.txt";
   await writeFile(join(source, name), '内容\n');
   const nested = '长'.repeat(40);
   await mkdir(join(source, nested));
   await writeFile(join(source, nested, 'file.txt'), 'nested');
   for (const compression of ['gzip', 'none'] as const) {
     const control = new TransferControl({}, 10);
-    const archive = await createDirectoryArchive(source, compression, control).catch((error: unknown) => {
-      // [DEBUG-archive-ci] 仅在失败时输出受控测试工具信息，不读取凭据或用户文件。
-      const version = spawnSync('tar', ['--version'], { encoding: 'utf8', windowsHide: true });
-      t.diagnostic('[DEBUG-archive-ci] ' + JSON.stringify({ compression, version: version.stdout, cause: error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined }));
-      throw error;
-    });
-    control.close();
+    const archive = await createDirectoryArchive(source, compression, control).finally(() => control.close());
     const destination = join(directory, compression);
     await mkdir(destination);
-    nativeTar(['-xf', archive.path, '-C', destination]);
+    // Windows 内置 bsdtar 的 Unicode 崩溃也影响解包；Linux CI 仍用真实 GNU tar 验证互通。
+    if (process.platform === 'win32') await extractTar({ file: archive.path, cwd: destination, strict: true });
+    else nativeTar(['-xf', archive.path, '-C', destination]);
     assert.equal(await readFile(join(destination, name), 'utf8'), '内容\n');
     assert.equal(await readFile(join(destination, nested, 'file.txt'), 'utf8'), 'nested');
     assert.equal((await lstat(join(destination, 'empty'))).isDirectory(), true);
@@ -212,6 +209,26 @@ test('目录归档保留中文、空格、引号、长路径和空目录，支�
     try { await assert.rejects(createDirectoryArchive(source, 'gzip', control), { code: 'unsupported_directory_entry' }); }
     finally { control.close(); }
   });
+});
+
+test('取消大型目录归档会停止流式写入并清理本次暂存目录', { timeout: 15000 }, async (t) => {
+  const directory = await scratch(t);
+  const source = join(directory, 'source');
+  await mkdir(source);
+  // 稀疏大文件无需把内容装进测试进程内存，也能让取消发生在实际归档期间。
+  const handle = await import('node:fs/promises').then((fs) => fs.open(join(source, 'large.bin'), 'wx'));
+  await handle.truncate(128 * 1024 * 1024);
+  await handle.close();
+  const parent = await realpath(tmpdir());
+  const before = new Set(await readdir(parent));
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const control = new TransferControl({ signal: controller.signal, onProgress: (progress) => {
+    if (progress.stage === 'packing') timer = setTimeout(() => controller.abort(), 20);
+  } }, 10);
+  try { await assert.rejects(createDirectoryArchive(source, 'gzip', control), { code: 'transfer_cancelled' }); }
+  finally { clearTimeout(timer); control.close(); }
+  assert.deepEqual((await readdir(parent)).filter((name) => name.startsWith('rex-directory-') && !before.has(name)), []);
 });
 
 test('目录上传远端校验后发布，显式替换保留整目录备份，失败不改旧目标', { timeout: 20000 }, async (t) => {

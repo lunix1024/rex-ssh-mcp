@@ -1,10 +1,12 @@
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { chmod, lstat, mkdtemp, open, opendir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
+import { finished } from 'node:stream/promises';
+import { create as createTar } from 'tar';
 import { randomUUID } from 'node:crypto';
 import type { SFTPWrapper, Stats } from 'ssh2';
 import { AppError, errorCode, localFileError } from '../errors.js';
@@ -12,7 +14,6 @@ import { shellEscape } from '../safety.js';
 import type { SSHConnectionManager } from '../ssh.js';
 import { limitTransfers, serializeTarget, TransferControl, type TransferOptions } from '../transfers.js';
 import type { RemoteFiles } from './files.js';
-import { BoundedOutput } from '../output.js';
 
 interface Archive {
   path: string;
@@ -49,34 +50,33 @@ async function removeScratch(scratch: string, parent: string): Promise<void> {
   await rm(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
 
-/** 原生 tar 使用参数数组启动，源目录作为 -C 参数传入，文件名不经过 PowerShell 或 shell。 */
-async function pack(args: string[], control: TransferControl): Promise<void> {
+/**
+ * 使用 Node.js 的 UTF-8 归档实现，避免 Windows 内置 bsdtar 遇到 Unicode 文件名时崩溃。
+ * Web Streams 的 pipeTo 同时提供背压和取消，归档不会整包装入内存，也不启动本机 shell。
+ */
+async function pack(sourceRoot: string, archivePath: string, compression: 'gzip' | 'none', control: TransferControl): Promise<void> {
   control.check();
-  await new Promise<void>((resolve, reject) => {
-    const stderr = new BoundedOutput(8192);
-    const child = spawn('tar', args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TAR_OPTIONS: '' } });
-    child.stderr.on('data', (chunk: Buffer) => stderr.append(chunk));
-    const cancelled = () => { child.kill(); };
-    control.signal.addEventListener('abort', cancelled, { once: true });
-    child.once('error', (error) => {
-      control.signal.removeEventListener('abort', cancelled);
-      reject(errorCode(error) === 'ENOENT'
-        ? new AppError('archive_tool_unavailable', 'Directory upload requires a local tar executable on PATH.')
-        : new AppError('archive_creation_failed', 'Unable to start the local archive process.'));
-    });
-    child.once('close', (code) => {
-      control.signal.removeEventListener('abort', cancelled);
-      if (control.signal.aborted) reject(control.signal.reason);
-      else if (code !== 0) {
-        const failure = new AppError('archive_creation_failed', 'Local archiving failed. The source may have changed during packing.');
-        // 第三方诊断仅作为内部 cause 保留，不进入 details；MCP 返回仍只含经过审核的固定消息。
-        Object.defineProperty(failure, 'cause', { value: new Error(stderr.text()) });
-        reject(failure);
-      }
-      else resolve();
-    });
-    if (control.signal.aborted) cancelled();
-  });
+  const destination = createWriteStream(archivePath, { flags: 'wx', mode: 0o600 });
+  const output = Writable.toWeb(destination);
+  try {
+    await createTar({
+      cwd: sourceRoot, gzip: compression === 'gzip', portable: true, strict: true, bigint: true, maxReadSize: 65536,
+      filter: (_path, entry) => {
+        control.check();
+        // 归档时再次验证类型，拒绝扫描之后被替换成链接或特殊文件的条目。
+        if (!('isFile' in entry) || (!entry.isFile() && !entry.isDirectory())) throw new AppError('unsupported_directory_entry', 'Directory upload accepts regular files and directories only.');
+        return true;
+      },
+    }, ['.']).pipeTo(output, { signal: control.signal });
+  } catch (error) {
+    destination.destroy();
+    await finished(destination).catch(() => {});
+    if (control.signal.aborted) throw control.signal.reason;
+    if (error instanceof AppError) throw error;
+    const failure = new AppError('archive_creation_failed', 'Local archiving failed. The source may have changed during packing.');
+    Object.defineProperty(failure, 'cause', { value: error });
+    throw failure;
+  }
 }
 
 /**
@@ -114,12 +114,7 @@ export async function createDirectoryArchive(localDirectory: string, compression
       };
       await visit(sourceRoot);
     } finally { await metadata.close(); }
-    await limitTransfers('local-archive-processes', () => pack([
-      compression === 'gzip' ? '-czf' : '-cf', archivePath,
-      // 使用 Windows bsdtar 和 GNU tar 都支持的常规递归调用，避免各版本清单参数差异。
-      // 元数据包含全部目录，打包期间新增、删除、替换条目也会在后续复核中被发现。
-      '--format=pax', '-C', sourceRoot, '.',
-    ], control), control.signal);
+    await limitTransfers('local-archive-workers', () => pack(sourceRoot, archivePath, compression, control), control.signal);
     const lines = createInterface({ input: createReadStream(join(scratch, 'metadata')), crlfDelay: Infinity });
     try {
       for await (const line of lines) {

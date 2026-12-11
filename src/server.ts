@@ -156,7 +156,7 @@ export function createServer(pool: ServerConnectionPool, logger: SafeLogger, tun
   }));
 
   server.registerTool('ssh_upload_directory', {
-    description: 'Upload a local directory as one tar archive, optionally gzip-compressed, verify SHA-256 remotely, extract into a private staging directory, then publish it. No text-size or file-count limit. Requires local tar and remote tar/sha256sum; symlinks and special files are rejected. Existing targets require replaceExisting=true and are retained as a backup; directory replacement has a brief rename gap and does not merge. Background defaults to true: poll ssh_transfer_status until completion. Directory retries repack from the start.' + credentialsNote,
+    description: 'Upload a local directory as one tar archive, optionally gzip-compressed, verify SHA-256 remotely, extract into a private staging directory, then publish it. No text-size or file-count limit. Archives are created in Node.js; the remote server requires GNU tar and sha256sum. Symlinks and special files are rejected. Existing targets require replaceExisting=true and are retained as a backup; directory replacement has a brief rename gap and does not merge. Background defaults to true: poll ssh_transfer_status until completion. Directory retries repack from the start.' + credentialsNote,
     inputSchema: uploadDirectorySchema,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, (args, extra) => respond('ssh_upload_directory', args, async () => {
