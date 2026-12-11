@@ -14,6 +14,7 @@ function writeFixture() {
   let serial = 0;
   let failWrite = false;
   let failBackup = false;
+  let serverCopy = false;
   const calls: string[] = [];
   const failure = (code = 4) => Object.assign(new Error('test failure'), { code });
   const reply = <T>(callback: Callback<T>, value?: T, error: Error | null = null) => queueMicrotask(() => callback(error, value));
@@ -23,6 +24,7 @@ function writeFixture() {
   } as Stats);
   const nodeFor = (handle: Buffer) => nodes.get(handles.get(handle.toString()) ?? '')!;
   const fake = {
+    realpath(path: string, callback: Callback<string>) { reply(callback, path === '.' ? '/' : path); },
     lstat(path: string, callback: Callback<Stats>) { const node = nodes.get(path); reply(callback, node ? stat(node) : undefined, node ? null : failure(2)); },
     open(path: string, mode: string, attrsOrCallback: number | Callback<Buffer>, callback?: Callback<Buffer>) {
       const done = typeof attrsOrCallback === 'function' ? attrsOrCallback : callback!;
@@ -48,6 +50,12 @@ function writeFixture() {
       reply(callback);
     },
     close(handle: Buffer, callback: Callback) { handles.delete(handle.toString()); reply(callback); },
+    ext_copy_data(source: Buffer, _offset: number, length: number, target: Buffer, _targetOffset: number, callback: Callback) {
+      if (!serverCopy) throw new Error('Server does not support this extended request');
+      calls.push('copy-data');
+      nodeFor(target).data = Buffer.from(nodeFor(source).data.subarray(0, length));
+      reply(callback);
+    },
     ext_openssh_rename(from: string, to: string, callback: Callback) { calls.push('replace'); nodes.set(to, nodes.get(from)!); nodes.delete(from); reply(callback); },
     rename(from: string, to: string, callback: Callback) { if (nodes.has(to)) { reply(callback, undefined, failure()); return; } nodes.set(to, nodes.get(from)!); nodes.delete(from); reply(callback); },
     unlink(path: string, callback: Callback) { nodes.delete(path); reply(callback); },
@@ -56,7 +64,7 @@ function writeFixture() {
     override async withSftp<T>(operation: (sftp: SFTPWrapper) => Promise<T>): Promise<T> { return operation(fake as unknown as SFTPWrapper); }
   }
   return { files: new RemoteFiles(new FakeManager({ host: '', port: 22, username: '', password: '' })), nodes, handles, calls,
-    set failWrite(value: boolean) { failWrite = value; }, set failBackup(value: boolean) { failBackup = value; } };
+    set failWrite(value: boolean) { failWrite = value; }, set failBackup(value: boolean) { failBackup = value; }, set serverCopy(value: boolean) { serverCopy = value; } };
 }
 
 test('备份后原子替换，保留所有者/权限，并发保存不覆盖先前备份', async () => {
@@ -97,4 +105,13 @@ test('明确关闭备份时仅原子替换，不产生备份文件', async () =>
   assert.equal(result.backupPath, null);
   assert.equal(fixture.nodes.get('/config')?.data.toString(), 'new');
   assert.equal(fixture.nodes.size, 1);
+});
+
+test('远端支持 copy-data 时直接在服务器内部创建完整备份', async () => {
+  const fixture = writeFixture(); fixture.serverCopy = true;
+  const result = await fixture.files.writeFile('/config', 'new', true);
+  assert.ok(fixture.calls.includes('copy-data'));
+  assert.equal(fixture.nodes.get(result.backupPath!)?.data.toString(), 'old');
+  assert.equal(fixture.nodes.get('/config')?.data.toString(), 'new');
+  assert.equal(fixture.handles.size, 0);
 });

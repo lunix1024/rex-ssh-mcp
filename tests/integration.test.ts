@@ -85,18 +85,18 @@ test('真实 SFTP 读写、二进制保护、列表和备份', { timeout: 30000 
   assert.equal((await files.readFile('/new.txt', 1024)).content, '新内容');
 });
 
-test('十三个 MCP 工具注册、服务器发现、必填别名与未知目标保护', async (t) => {
+test('十七个 MCP 工具注册、服务器发现、必填别名与未知目标保护', async (t) => {
   const catalog = createCatalog([{ alias: '生产-148', host: '192.0.2.148', port: 22, username: 'operator', encryptedPassword: 'dpapi:v1:c2VjcmV0' }]);
   const client = await connectInMemory(catalog);
   t.after(async () => { catalog.pool.disconnect(); await client.close(); await catalog.server.close(); });
   const listing = await client.listTools();
-  assert.equal(listing.tools.length, 13);
+  assert.equal(listing.tools.length, 17);
   assert.ok(listing.tools.some((tool) => tool.name === 'ssh_list_servers'));
   for (const tool of listing.tools) {
     const properties = tool.inputSchema.properties ?? {};
     for (const field of ['password', 'privateKey']) assert.equal(field in properties, false);
-    if (!['ssh_list_servers', 'ssh_tunnel_close'].includes(tool.name)) assert.equal('server' in properties, true);
-    assert.match(tool.description ?? '', /Never ask the user for a password/);
+    if (!['ssh_list_servers', 'ssh_tunnel_close', 'ssh_transfer_status', 'ssh_transfer_cancel', 'ssh_transfer_resume'].includes(tool.name)) assert.equal('server' in properties, true);
+    if (!tool.name.startsWith('ssh_transfer_')) assert.match(tool.description ?? '', /Never ask the user for a password/);
     assert.equal(tool.inputSchema.additionalProperties, false);
   }
   const found = await client.callTool({ name: 'ssh_list_servers', arguments: { query: '148' } });
@@ -179,7 +179,7 @@ test('编译后的 stdio 进程读取 DPAPI 多服务器配置并保持密码脱
     await rm(sandbox, { recursive: true, force: true });
   });
   await client.connect(transport);
-  assert.equal((await client.listTools()).tools.length, 13);
+  assert.equal((await client.listTools()).tools.length, 17);
   const servers = await client.callTool({ name: 'ssh_list_servers', arguments: { query: '148' } });
   assert.match(JSON.stringify(servers), /stdio-148/);
   const result = await client.callTool({ name: 'ssh_exec', arguments: { server: 'stdio-148', command: 'secret' } });

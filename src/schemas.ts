@@ -8,8 +8,13 @@ const remotePath = z.string().min(1).max(4096).refine((value) => !value.includes
 const localPath = z.string().min(1).max(32768)
   .refine((value) => !value.includes('\0'), 'Local path must not contain NUL.')
   .refine((value) => isAbsolute(value), 'Local path must be absolute.');
-const transferTimeout = z.number().int().min(1).max(3600).default(300)
-  .describe('Transfer timeout in seconds (1–3600), default 300.');
+const transferTimeout = z.number().int().min(0).max(86400).default(300)
+  .describe('Total transfer timeout in seconds, default 300; 0 disables the total deadline. Use background=true for large files.');
+const transferSettings = {
+  concurrency: z.number().int().min(1).max(64).default(16).describe('Maximum in-flight 32 KiB chunks per file, default 16.'),
+  idleTimeout: z.number().int().min(1).max(3600).default(60).describe('Fail after this many seconds without completed transfer I/O, default 60.'),
+  background: z.boolean().default(false).describe('Return a transferId immediately; poll ssh_transfer_status. Recommended for large files.'),
+};
 const server = z.string().trim().min(1).max(64)
   .describe('Exact configured server alias returned by ssh_list_servers.');
 export const execSchema = z.object({
@@ -40,6 +45,7 @@ export const uploadFileSchema = z.object({
   remotePath,
   createBackup: z.boolean().default(true),
   timeout: transferTimeout,
+  ...transferSettings,
 }).strict();
 export const downloadFileSchema = z.object({
   server,
@@ -47,7 +53,19 @@ export const downloadFileSchema = z.object({
   localPath,
   overwrite: z.boolean().default(false),
   timeout: transferTimeout,
+  ...transferSettings,
 }).strict();
+export const uploadDirectorySchema = z.object({
+  server,
+  localPath,
+  remotePath: remotePath.refine((value) => value.startsWith('/') && value.replace(/\/+$/, '') !== '', 'The remote directory must be absolute and cannot be root.'),
+  compression: z.enum(['gzip', 'none']).default('gzip'),
+  replaceExisting: z.boolean().default(false).describe('Retain an existing directory as a backup, then replace it. Directory replacement has a brief rename gap; it does not merge.'),
+  timeout: transferTimeout.default(3600),
+  ...transferSettings,
+  background: z.boolean().default(true),
+}).strict();
+export const transferIdSchema = z.object({ transferId: z.string().uuid() }).strict();
 export const reconnectSchema = z.object({ server }).strict();
 export const listServersSchema = z.object({
   query: z.string().trim().min(1).max(253).optional()

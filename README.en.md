@@ -78,12 +78,39 @@ Updates are never downloaded or installed automatically. Stop tunnels and exit `
 | `ssh_tail_file` | Read the end of a log |
 | `ssh_upload_file` | Upload a local file |
 | `ssh_download_file` | Download a remote file |
+| `ssh_upload_directory` | Archive, optionally compress, verify and publish a directory |
+| `ssh_transfer_status` | Inspect background transfer progress and final results |
+| `ssh_transfer_cancel` | Cancel a task or discard a failed upload's temporary file |
+| `ssh_transfer_resume` | Verify and resume a failed background file upload |
 | `ssh_reconnect` | Reload configuration and reconnect |
 | `ssh_tunnel_open` | Create or reuse and start a tunnel; requires `rex web` |
 | `ssh_tunnel_list` | List saved tunnels and their live Web-owned state |
 | `ssh_tunnel_close` | Stop a tunnel by `tunnelId`, preserving its configuration |
 
 SSH operations and tunnel creation require an exact server alias. Tunnel listing optionally filters by server; closing a tunnel uses the returned `tunnelId`. For example, ask your agent: “Check disk space on the test server.”
+
+## Large files and directories
+
+`ssh_upload_file` and `ssh_download_file` use absolute local paths and impose no application-level file-size limit. **The 5 MiB limit belongs only to the text read/write tools.** Transfer large or binary files directly instead of putting their contents or Base64 in tool arguments.
+
+- Files use 32 KiB chunks with 16 in-flight requests by default; `concurrency` accepts 1–64. Up to four file tasks run per host, with normalized target paths serialized.
+- Existing calls wait for completion. For large files, use `background: true, timeout: 0`, then poll `ssh_transfer_status` with the returned `transferId`. Only `state: completed` indicates success; inspect `result` for the final outcome.
+- `timeout` is the total deadline: 300 seconds for files and 3600 for directories by default, accepting 0–86400 seconds; 0 disables it. `idleTimeout` defaults to 60 seconds without completed transfer I/O. Packing and extraction use the total deadline. Clients may enforce independent request deadlines, so use background mode for long transfers.
+- Inline calls support MCP progress notifications and cancellation. Use `ssh_transfer_cancel` for background tasks. Failed background file uploads retain temporary files; resume only when `canResume` is true. Resuming validates source identity and downloads the entire confirmed prefix for a byte-by-byte comparison. Publication with an uncertain outcome cannot be automatically resumed.
+- Tasks and resume metadata live only in the current MCP process, with up to 64 retained records. Completed records are recycled. Cancel failed uploads to discard their temporary files. Normal shutdown attempts cleanup; a forced exit may leave files identified by temporary paths in task/error details. Downloads and directory tasks restart from the beginning after failure.
+
+Existing remote files are backed up by default and replaced atomically. Servers supporting `copy-data` create backups locally without relaying old contents through the client. Source size and timestamp checks detect common changes but do not provide an application-consistent snapshot of actively written files.
+
+`ssh_upload_directory` runs in the background by default:
+
+```text
+Scan source → tar archive → optional gzip → SFTP upload
+  → remote SHA-256 verification → private staging extraction → publish
+```
+
+Supply `server`, absolute `localPath`, and absolute `remotePath`. `compression` defaults to `gzip`; use `none` for ZIP/JAR files or other already compressed contents. Requires local `tar` on PATH, remote GNU tar and `sha256sum`, an existing remote parent directory, and sufficient space for the archive, extracted content, and any backup. The local temporary directory must be outside the source.
+
+Existing targets are rejected unless `replaceExisting: true`. Replacement retains the old directory as `.bak-<random ID>` and publishes the new one; **it does not merge, and there is a brief gap between the two renames**. Symlinks, junctions, and special files are rejected. Empty directories, Unicode names, and long paths are supported; source metadata is checked before and after packing. Verification or extraction failure does not replace the original target.
 
 ## Security
 

@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
+import { posix } from 'node:path';
 import { UpdateChecker } from '../src/web/updates.js';
 import ssh2, { type Connection, type SFTPWrapper, type Attributes } from 'ssh2';
 
@@ -14,7 +15,16 @@ export function offlineUpdates() {
 }
 
 /** 只在环回地址运行的测试 SSH/SFTP 服务，不执行真实 shell、不访问真实远端。 */
-export async function startFixture(options: { dropFirst?: boolean; password?: string; denyForwarding?: boolean } = {}) {
+export async function startFixture(options: {
+  dropFirst?: boolean;
+  password?: string;
+  denyForwarding?: boolean;
+  writeDelayMs?: number;
+  onWrite?: (path: string, offset: number) => boolean | void;
+  onRead?: (path: string, offset: number) => void;
+  onRename?: (from: string, to: string) => boolean | void;
+  exec?: (command: string, nodes: Map<string, MemoryFile>) => Promise<{ stdout?: string; stderr?: string; exitCode: number }>;
+} = {}) {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const nodes = new Map<string, MemoryFile>([
     ['/hello.txt', { data: Buffer.from('你好\nsecond line\n'), mode: 0o100640, uid: 1000, gid: 1000 }],
@@ -25,6 +35,8 @@ export async function startFixture(options: { dropFirst?: boolean; password?: st
   let accepted = 0;
   let executions = 0;
   let lastCommand = '';
+  let activeWrites = 0;
+  let peakWrites = 0;
   const password = options.password ?? 'test-only-password-!$中文';
   const server = new ssh2.Server({ hostKeys: [privateKey.export({ type: 'pkcs1', format: 'pem' })] }, (client) => {
     accepted++;
@@ -58,6 +70,14 @@ export async function startFixture(options: { dropFirst?: boolean; password?: st
         stream.on('error', () => {});
         // 配合客户端 stdin EOF；服务端仍须继续发送 stdout，保持半开状态。
         stream.resume();
+        if (options.exec) {
+          void options.exec(info.command, nodes).then((result) => {
+            if (result.stdout) stream.write(result.stdout);
+            if (result.stderr) stream.stderr.write(result.stderr);
+            stream.exit(result.exitCode); stream.end();
+          }, () => { stream.exit(1); stream.end(); });
+          return;
+        }
         if (info.command === 'hang') return;
         if (info.command === 'slow') {
           // 用短延迟模拟配置切换时仍在执行的请求，验证旧连接代次会等待租约释放。
@@ -83,7 +103,11 @@ export async function startFixture(options: { dropFirst?: boolean; password?: st
         stream.write('stdout 测试\n'); stream.stderr.write('stderr 测试\n');
         stream.exit(info.command === 'fail' ? 7 : 0); stream.end();
       });
-      session.on('sftp', (acceptSftp) => serveFiles(acceptSftp(), nodes));
+      session.on('sftp', (acceptSftp) => serveFiles(acceptSftp(), nodes, {
+        ...options,
+        writeStarted: () => { activeWrites++; peakWrites = Math.max(peakWrites, activeWrites); },
+        writeFinished: () => { activeWrites--; },
+      }));
     }));
   });
   server.listen(0, '127.0.0.1');
@@ -96,13 +120,22 @@ export async function startFixture(options: { dropFirst?: boolean; password?: st
     get accepted() { return accepted; },
     get executions() { return executions; },
     get lastCommand() { return lastCommand; },
+    get peakWrites() { return peakWrites; },
     drop: () => { for (const connection of connections) connection.end(); },
     close: async () => { for (const connection of connections) connection.end(); await new Promise<void>((resolve) => server.close(() => resolve())); },
   };
 }
 
 /** 最小内存文件系统用于真实 SFTP 报文测试；刻意不声明 OpenSSH 扩展以验证安全拒绝替换。 */
-function serveFiles(sftp: SFTPWrapper, nodes: Map<string, MemoryFile>) {
+function serveFiles(sftp: SFTPWrapper, nodes: Map<string, MemoryFile>, options: {
+  writeDelayMs?: number;
+  onWrite?: (path: string, offset: number) => boolean | void;
+  onRead?: (path: string, offset: number) => void;
+  onRename?: (from: string, to: string) => boolean | void;
+  writeStarted: () => void;
+  writeFinished: () => void;
+}) {
+  const storageFor = new WeakMap<MemoryFile, Buffer>();
   const handles = new Map<string, { path: string; directory?: boolean; listed?: boolean }>();
   let serial = 0;
   sftp.on('error', () => {});
@@ -113,6 +146,20 @@ function serveFiles(sftp: SFTPWrapper, nodes: Map<string, MemoryFile>) {
     if (!node) sftp.status(id, status.NO_SUCH_FILE); else sftp.attrs(id, attrs(node));
   };
   sftp.on('STAT', sendStat).on('LSTAT', sendStat);
+  sftp.on('REALPATH', (id, path) => {
+    let resolved = posix.resolve('/', path);
+    for (let attempts = 0; attempts < 8; attempts++) {
+      const parts = resolved.split('/');
+      let replaced = false;
+      for (let index = 1; index < parts.length; index++) {
+        const prefix = parts.slice(0, index + 1).join('/');
+        const node = nodes.get(prefix);
+        if (node && (node.mode & 0o170000) === 0o120000) { resolved = posix.resolve(posix.dirname(prefix), node.data.toString(), ...parts.slice(index + 1)); replaced = true; break; }
+      }
+      if (!replaced) break;
+    }
+    sftp.name(id, [{ filename: resolved, longname: resolved, attrs: { mode: 0o040755, size: 0, atime: 0, mtime: 0, uid: 1000, gid: 1000 } }]);
+  });
   sftp.on('FSTAT', (id, handle) => sendStat(id, getPath(handle)));
   sftp.on('OPEN', (id, path, openFlags, attributes) => {
     if (path.startsWith('/denied')) { sftp.status(id, status.PERMISSION_DENIED); return; }
@@ -124,17 +171,28 @@ function serveFiles(sftp: SFTPWrapper, nodes: Map<string, MemoryFile>) {
     handles.set(handle.toString(), { path }); sftp.handle(id, handle);
   });
   sftp.on('READ', (id, handle, offset, length) => {
+    options.onRead?.(getPath(handle), offset);
     const node = nodes.get(getPath(handle));
     if (!node) sftp.status(id, status.FAILURE);
     else if (offset >= node.data.length) sftp.status(id, status.EOF);
     else sftp.data(id, node.data.subarray(offset, offset + length));
   });
   sftp.on('WRITE', (id, handle, offset, data) => {
+    if (options.onWrite?.(getPath(handle), offset) === false) { sftp.status(id, status.FAILURE); return; }
     const node = nodes.get(getPath(handle));
     if (!node) { sftp.status(id, status.FAILURE); return; }
-    const updated = Buffer.alloc(Math.max(node.data.length, offset + data.length));
-    node.data.copy(updated); data.copy(updated, offset); node.data = updated;
-    sftp.status(id, status.OK);
+    let storage = storageFor.get(node);
+    if (!storage || storage.buffer !== node.data.buffer) storage = node.data;
+    if (storage.length < offset + data.length) {
+      const expanded = Buffer.alloc(Math.max(offset + data.length, storage.length * 2, 32768));
+      node.data.copy(expanded); storage = expanded;
+    }
+    data.copy(storage, offset);
+    node.data = storage.subarray(0, Math.max(node.data.length, offset + data.length));
+    storageFor.set(node, storage);
+    options.writeStarted();
+    const finish = () => { options.writeFinished(); try { sftp.status(id, status.OK); } catch { /* 客户端可能已经取消并关闭子通道。 */ } };
+    if (options.writeDelayMs) setTimeout(finish, options.writeDelayMs); else finish();
   });
   sftp.on('FSETSTAT', (id, handle, attributes) => {
     const node = nodes.get(getPath(handle));
@@ -144,12 +202,28 @@ function serveFiles(sftp: SFTPWrapper, nodes: Map<string, MemoryFile>) {
     if (attributes.gid !== undefined) node.gid = attributes.gid;
     sftp.status(id, status.OK);
   });
+  sftp.on('SETSTAT', (id, path, attributes) => {
+    const node = nodes.get(path);
+    if (!node) { sftp.status(id, status.NO_SUCH_FILE); return; }
+    if (attributes.mode !== undefined) node.mode = (node.mode & 0o170000) | attributes.mode;
+    sftp.status(id, status.OK);
+  });
+  sftp.on('MKDIR', (id, path, attributes) => {
+    if (nodes.has(path)) { sftp.status(id, status.FAILURE); return; }
+    nodes.set(path, { data: Buffer.alloc(0), mode: 0o040000 | (attributes.mode ?? 0o700), uid: 1000, gid: 1000 });
+    sftp.status(id, status.OK);
+  });
   sftp.on('CLOSE', (id, handle) => { handles.delete(handle.toString()); sftp.status(id, status.OK); });
   sftp.on('REMOVE', (id, path) => { nodes.delete(path); sftp.status(id, status.OK); });
   sftp.on('RENAME', (id, from, to) => {
+    if (options.onRename?.(from, to) === false) { sftp.status(id, status.FAILURE); return; }
     const node = nodes.get(from);
     if (!node || nodes.has(to)) { sftp.status(id, status.FAILURE); return; }
     nodes.set(to, node); nodes.delete(from); sftp.status(id, status.OK);
+    // 目录 rename 同时移动所有后代，模拟真实文件系统的整棵树发布。
+    if ((node.mode & 0o170000) === 0o040000) {
+      for (const [path, child] of [...nodes]) if (path.startsWith(from + '/')) { nodes.set(to + path.slice(from.length), child); nodes.delete(path); }
+    }
   });
   sftp.on('OPENDIR', (id, path) => {
     if (path !== '/') { sftp.status(id, status.NO_SUCH_FILE); return; }

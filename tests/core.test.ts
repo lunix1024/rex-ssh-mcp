@@ -54,8 +54,8 @@ test('所有操作 schema 必须提供服务器别名并拒绝连接凭据', () 
   assert.equal(tailFileSchema.parse({ server: 's', path: '/x' }).lines, 100);
   for (const schema of [execSchema, readFileSchema, writeFileSchema, pathSchema, tailFileSchema, uploadFileSchema, downloadFileSchema, reconnectSchema]) assert.equal(schema.safeParse({}).success, false);
   const localPath = resolve('local.bin');
-  assert.deepEqual(uploadFileSchema.parse({ server: 's', localPath, remotePath: '/remote.bin' }), { server: 's', localPath, remotePath: '/remote.bin', createBackup: true, timeout: 300 });
-  assert.deepEqual(downloadFileSchema.parse({ server: 's', remotePath: '/remote.bin', localPath }), { server: 's', remotePath: '/remote.bin', localPath, overwrite: false, timeout: 300 });
+  assert.deepEqual(uploadFileSchema.parse({ server: 's', localPath, remotePath: '/remote.bin' }), { server: 's', localPath, remotePath: '/remote.bin', createBackup: true, timeout: 300, concurrency: 16, idleTimeout: 60, background: false });
+  assert.deepEqual(downloadFileSchema.parse({ server: 's', remotePath: '/remote.bin', localPath }), { server: 's', remotePath: '/remote.bin', localPath, overwrite: false, timeout: 300, concurrency: 16, idleTimeout: 60, background: false });
   assert.equal(reconnectSchema.safeParse({ server: 's' }).success, true);
   assert.deepEqual(listServersSchema.parse({ query: '148' }), { query: '148' });
   for (const key of ['host', 'ip', 'username', 'password', 'port', 'privateKey']) assert.equal(execSchema.safeParse({ server: 's', command: 'pwd', [key]: 'forbidden' }).success, false);

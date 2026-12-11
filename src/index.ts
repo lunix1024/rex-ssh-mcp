@@ -14,12 +14,13 @@ async function main(): Promise<void> {
   const logPath = join(DATA_DIRECTORY, 'logs', 'rex-ssh-mcp.log');
   const logger = new SafeLogger('', createFileLogSink(logPath));
   const pool = new ServerConnectionPool(logger);
-  const { server } = createServer(pool, logger);
+  const { server, transfers } = createServer(pool, logger);
   let stopping = false;
   const stop = async (code = 0): Promise<void> => {
     if (stopping) return;
     stopping = true;
     logger.info('SSH MCP Server 正在停止', { exitCode: code });
+    await transfers.close();
     pool.disconnect();
     await server.close().catch(() => {});
     process.exit(code);

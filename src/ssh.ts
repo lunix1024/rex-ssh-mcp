@@ -31,6 +31,9 @@ export class SSHConnectionManager {
 
   connect(): Promise<Client> { return this.getConnection(); }
 
+  /** 用于跨连接代次共享传输锁与续传身份，不包含密码，也不写入工具返回或日志。 */
+  transferIdentity(includeFingerprint = true): string { return JSON.stringify([this.config.host.toLowerCase(), this.config.port, this.config.username, ...(includeFingerprint ? [this.config.hostFingerprint ?? ''] : [])]); }
+
   /** 只公开非敏感的连接生命周期，供服务器列表展示。 */
   getStatus(): 'disconnected' | 'connecting' | 'connected' {
     if (this.connection) return 'connected';
@@ -137,8 +140,8 @@ export class SSHConnectionManager {
     });
   }
 
-  async exec(command: string, timeout = 30): Promise<ExecResult> {
-    const connection = await this.getConnection();
+  async exec(command: string, timeout = 30, abortSignal?: AbortSignal): Promise<ExecResult> {
+    const connection = await this.connectionForOperation(abortSignal);
     return new Promise((resolve, reject) => {
       const stdout = new BoundedOutput();
       const stderr = new BoundedOutput();
@@ -154,6 +157,7 @@ export class SSHConnectionManager {
         connection.off('close', lost);
         connection.off('end', lost);
         connection.off('error', lost);
+        abortSignal?.removeEventListener('abort', cancelled);
         if (error) {
           // 超时发出尽力终止信号，但不承诺远端派生进程一定终止，也绝不重放命令。
           try { channel?.signal('TERM'); } catch { /* 通道可能已经断开。 */ }
@@ -162,10 +166,13 @@ export class SSHConnectionManager {
         } else resolve(result());
       };
       const lost = (): void => finish(new AppError('ssh_connection_lost', 'SSH connection lost. The command may have run; it was not retried.', { ...result() }));
-      const timer = setTimeout(() => finish(new AppError('command_timeout', `Remote command timed out after ${timeout} seconds. The remote process may still be running.`, { ...result(), timedOut: true })), timeout * 1000);
+      const cancelled = (): void => finish(abortSignal?.reason instanceof AppError ? abortSignal.reason : new AppError('transfer_cancelled', 'The remote operation was cancelled.'));
+      const timer = timeout > 0 ? setTimeout(() => finish(new AppError('command_timeout', `Remote command timed out after ${timeout} seconds. The remote process may still be running.`, { ...result(), timedOut: true })), timeout * 1000) : undefined;
       connection.once('close', lost);
       connection.once('end', lost);
       connection.once('error', lost);
+      abortSignal?.addEventListener('abort', cancelled, { once: true });
+      if (abortSignal?.aborted) { cancelled(); return; }
       try {
         connection.exec(command, (error, stream) => {
           if (finished) { stream?.on('error', () => {}); stream?.destroy(); return; }
@@ -191,8 +198,8 @@ export class SSHConnectionManager {
     });
   }
 
-  async withSftp<T>(operation: (sftp: SFTPWrapper) => Promise<T>, timeoutSeconds = 30): Promise<T> {
-    const connection = await this.getConnection();
+  async withSftp<T>(operation: (sftp: SFTPWrapper) => Promise<T>, timeoutSeconds = 30, signal?: AbortSignal): Promise<T> {
+    const connection = await this.connectionForOperation(signal);
     return new Promise<T>((resolve, reject) => {
       let sftp: SFTPWrapper | undefined;
       let finished = false;
@@ -203,16 +210,21 @@ export class SSHConnectionManager {
         connection.off('close', lost);
         connection.off('end', lost);
         connection.off('error', lost);
+        signal?.removeEventListener('abort', cancelled);
         // 每次操作结束释放 SFTP 子通道，底层 SSH 连接仍然复用。
         sftp?.destroy();
         if (error) reject(error); else resolve(value as T);
       };
       const lost = (): void => finish(new AppError('ssh_connection_lost', 'SSH connection lost during the file operation. A write may have completed; it was not retried.'));
+      const cancelled = (): void => finish(signal?.reason instanceof AppError ? signal.reason : new AppError('transfer_cancelled', 'The file operation was cancelled.'));
       const timeoutMs = timeoutSeconds === 30 ? SFTP_TIMEOUT_MS : timeoutSeconds * 1000;
-      const timer = setTimeout(() => finish(new AppError('sftp_timeout', `Remote file operation timed out after ${timeoutSeconds} seconds. A write may have completed; inspect the target before retrying.`)), timeoutMs);
+      // timeoutSeconds=0 仅供内部传输控制使用，由覆盖排队后全部阶段的 TransferControl 管理时限。
+      const timer = timeoutSeconds > 0 ? setTimeout(() => finish(new AppError('sftp_timeout', `Remote file operation timed out after ${timeoutSeconds} seconds. A write may have completed; inspect the target before retrying.`)), timeoutMs) : undefined;
       connection.once('close', lost);
       connection.once('end', lost);
       connection.once('error', lost);
+      signal?.addEventListener('abort', cancelled, { once: true });
+      if (signal?.aborted) { cancelled(); return; }
       try {
         connection.sftp((error, subsystem) => {
           if (finished) { subsystem?.on('error', () => {}); subsystem?.destroy(); return; }
@@ -231,6 +243,19 @@ export class SSHConnectionManager {
     this.stopped = true;
     this.connecting = undefined;
     this.closeConnections();
+  }
+
+  /** 取消等待连接的当前操作，但不销毁其他调用正在共享的连接握手。 */
+  private connectionForOperation(signal?: AbortSignal): Promise<Client> {
+    if (!signal) return this.getConnection();
+    const reason = () => signal.reason instanceof AppError ? signal.reason : new AppError('transfer_cancelled', 'The remote operation was cancelled.');
+    if (signal.aborted) return Promise.reject(reason());
+    return new Promise((resolve, reject) => {
+      const cancelled = () => reject(reason());
+      signal.addEventListener('abort', cancelled, { once: true });
+      this.getConnection().then(resolve, reject).finally(() => signal.removeEventListener('abort', cancelled)).catch(() => {});
+      if (signal.aborted) cancelled();
+    });
   }
 
   /** 释放当前及正在建立的连接；重连和最终停机共用，调用者决定是否永久 stopped。 */
